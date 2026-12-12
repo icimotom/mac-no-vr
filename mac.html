@@ -114,6 +114,13 @@
           <div class="info" id="micInfo">Opcional. No VR, o botão 🎤 do teclado escreve o que você falar.</div>
         </div>
       </div>
+      <div class="passo">
+        <div class="num" id="n5">5</div>
+        <div class="corpo">
+          <button id="btnMao" class="sec">✋ Mouse pela mão</button>
+          <div class="info" id="maoInfo">Opcional. Mova a mão para mexer o cursor, junte polegar e indicador para clicar. Também liga pelo botão ✋ no VR.</div>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -134,10 +141,10 @@
 </main>
 
 <script type="module">
-import { PoseLandmarker, FilesetResolver, DrawingUtils }
+import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils }
   from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
-const VERSAO = "3.2";
+const VERSAO = "3.3";
 const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 const PREFIXO = "vryudi-";          // prefixo do ID no servidor de pareamento
@@ -277,6 +284,7 @@ function autorizar(conn, lembrar) {
   desenharPendentes(); atualizarConexoes();
   conn.send({ t: "auth", ok: true });
   conn.send(estadoAtual());
+  conn.send({ t: "mao", on: maoLigada });
   ligarTelaPara(conn);
   log("Celular conectado e autorizado: " + conn.info.nome);
 }
@@ -325,6 +333,7 @@ function atualizarControle() {
   else if (controleAtivo()) { info.className = "info ok"; info.textContent = "Ativo: o celular autorizado move o mouse e digita."; }
   else { info.className = "info"; info.textContent = controleLigado ? "Falta: " + motivoControle() + "." : "Desligado. O celular só assiste."; }
   if (!controleAtivo() && ditando) pararDitado();
+  if (!controleAtivo() && maoLigada) desligarMao();
   const e = estadoAtual(), chave = JSON.stringify(e);
   if (chave !== ultimoEstado) { ultimoEstado = chave; enviar(e); }
 }
@@ -343,6 +352,7 @@ async function consultarServidor() {
     if (!servidor.ok) log("Programa de controle encontrado (" + j.modo + ")");
     if (j.acessibilidade && servidor.ok && !servidor.acess) log("Permissão de Acessibilidade liberada ✔");
     servidor.ok = true; servidor.token = j.token; servidor.acess = !!j.acessibilidade; servidor.modo = j.modo;
+    servidor.px = parseFloat(j.versao) >= 3.3;      // programa novo aceita rolagem suave
   } catch { servidor.ok = false; servidor.acess = false; }
   atualizarControle();
 }
@@ -351,7 +361,9 @@ async function consultarServidor() {
 const fila = []; let enviando = false;
 function comandar(cmd) {
   const ult = fila[fila.length - 1];
-  if (cmd.a === "m" && ult && ult.a === "m") fila[fila.length - 1] = cmd; else fila.push(cmd);
+  if (cmd.a === "m" && ult && ult.a === "m") fila[fila.length - 1] = cmd;
+  else if (cmd.a === "rolar" && cmd.px && ult && ult.a === "rolar" && ult.px) ult.px += cmd.px;
+  else fila.push(cmd);
   if (fila.length > 200) fila.splice(0, fila.length - 200);
   bombear();
 }
@@ -377,6 +389,7 @@ function tratarComando(conn, d) {
   if (!conn.autorizado || !controleAtivo()) return;
   let cmd = null;
   if (d.a === "ditar") { if (d.on) iniciarDitado(); else pararDitado(); return; }
+  if (d.a === "mao") { if (d.on) ligarMao(); else desligarMao(); return; }
   if (d.a === "m" || d.a === "clique") {
     if (!num(d.x) || !num(d.y)) return;
     if (d.a === "m" && num(d.n)) { if (d.n <= conn.seqMouse) return; conn.seqMouse = d.n; }   // ignora movimento atrasado
@@ -460,6 +473,136 @@ $("btnMic").onclick = async () => {
   } catch {}
 })();
 
+/* ================= Mouse pela mão (câmera do Mac) ================= */
+// Funciona como um trackpad no ar:
+//   mão aberta se movendo  → move o cursor (movimento relativo, com aceleração)
+//   👌 polegar + indicador  → clique ao soltar; segurando e movendo para cima/baixo → rola a página
+//   ✊ mão fechada          → "levanta o dedo do trackpad": reposicione a mão sem mexer o cursor
+const MODEL_MAO = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const GANHO_MAO = 2.2;            // quanto o cursor anda para cada movimento da mão
+const PINCA_ENTRA = 0.30, PINCA_SAI = 0.50;      // distância polegar–indicador ÷ tamanho da mão
+const ROLAR_APOS = 0.035;         // quanto a mão precisa andar (fração da imagem) para a pinça virar rolagem
+const ROLAR_GANHO = 3000;         // pixels de rolagem por "altura de imagem" percorrida
+let maoDetector = null, maoLigada = false, maoCarregando = false;
+const mao = { cx: 0.5, cy: 0.5, sx: null, sy: null, t: 0, vista: false, ultVista: 0, punho: false,
+              pinca: false, rolando: false, pincaT: 0, pincaY: 0, acum: 0, passos: 0, hist: [], ultInfo: 0 };
+
+function maoInfo(txt, tipo = "") { $("maoInfo").textContent = txt; $("maoInfo").className = "info" + (tipo ? " " + tipo : ""); }
+function maoUI() {
+  $("btnMao").textContent = maoCarregando ? "Carregando…" : maoLigada ? "✋ Mouse pela mão ligado (clique para desligar)" : "✋ Mouse pela mão";
+  $("btnMao").className = maoLigada ? "ligado" : "sec";
+  $("n5").className = "num" + (maoLigada ? " feito" : "");
+}
+function informarMao(agora, forcar = false) {
+  if (!forcar && agora - mao.ultInfo < 66) return;      // ~15x por segundo
+  mao.ultInfo = agora;
+  enviar({ t: "mao", on: maoLigada, x: +mao.cx.toFixed(4), y: +mao.cy.toFixed(4), v: mao.vista, p: mao.pinca, r: mao.rolando });
+}
+function rolarPx(px) {
+  if (servidor.px) { comandar({ a: "rolar", px }); return; }
+  mao.passos += px;                                     // programa antigo: só rola em passos
+  while (Math.abs(mao.passos) >= 240) { const d = Math.sign(mao.passos); mao.passos -= d * 240; comandar({ a: "rolar", d }); }
+}
+
+// l = 21 pontos da mão (ou null se não há mão). Separado da câmera para poder ser testado.
+function processarMao(l, agora) {
+  if (!maoLigada || !controleAtivo()) return;
+  if (!l) {
+    mao.sx = null;
+    if (mao.vista && agora - mao.ultVista > 400) { mao.vista = false; mao.pinca = false; mao.rolando = false; mao.punho = false; }
+    informarMao(agora);
+    return;
+  }
+  mao.vista = true; mao.ultVista = agora;
+
+  // posição: centro da palma (não treme nem escorrega quando os dedos se mexem)
+  let x = 0, y = 0;
+  for (const i of [0, 5, 9, 13, 17]) { x += l[i].x; y += l[i].y; }
+  x /= 5; y /= 5;
+  const dist = (a, b) => Math.hypot(l[a].x - l[b].x, l[a].y - l[b].y);
+  const tam = dist(0, 9) || 0.1;
+  const razao = dist(4, 8) / tam;
+  const dobrado = (ponta, meio) => dist(ponta, 0) < dist(meio, 0);
+  mao.punho = dobrado(12, 10) && dobrado(16, 14) && dobrado(20, 18);     // médio, anelar e mínimo fechados
+
+  // suaviza: tremida pequena é amortecida, movimento grande passa rápido
+  const novo = mao.sx === null;
+  if (novo) { mao.sx = x; mao.sy = y; }
+  const k = Math.min(0.8, Math.max(0.15, Math.hypot(x - mao.sx, y - mao.sy) * 12));
+  const ax = mao.sx, ay = mao.sy;
+  mao.sx += (x - mao.sx) * k; mao.sy += (y - mao.sy) * k;
+  const dx = -(mao.sx - ax);            // a câmera vê espelhado: mão para a sua direita = imagem para a esquerda
+  const dy = mao.sy - ay;
+  const dt = Math.max(0.005, (agora - mao.t) / 1000);
+  mao.t = agora;
+
+  // pinça, com folga entre entrar e sair para não piscar
+  if (!mao.pinca && !mao.punho && razao < PINCA_ENTRA) {
+    mao.pinca = true; mao.rolando = false; mao.pincaT = agora; mao.pincaY = mao.sy; mao.acum = 0;
+    // o cursor volta para onde estava ~130 ms antes: fechar os dedos sempre mexe um pouco a mão
+    const antes = mao.hist.find(h => h.t >= agora - 130) || mao.hist[mao.hist.length - 1];
+    if (antes) { mao.cx = antes.x; mao.cy = antes.y; comandar({ a: "m", x: mao.cx, y: mao.cy }); }
+    informarMao(agora, true);
+  } else if (mao.pinca && (razao > PINCA_SAI || mao.punho)) {
+    const clique = !mao.rolando && !mao.punho && agora - mao.pincaT < 800;
+    mao.pinca = false; mao.rolando = false;
+    if (clique) { comandar({ a: "clique", x: mao.cx, y: mao.cy }); enviar({ t: "mao_clique" }); }
+    informarMao(agora, true);
+  }
+
+  if (mao.pinca) {
+    // pinça segurada e mão subindo/descendo = arrastar a barra de rolagem
+    if (!mao.rolando && Math.abs(mao.sy - mao.pincaY) > ROLAR_APOS) mao.rolando = true;
+    if (mao.rolando && !novo) {
+      mao.acum += -dy * ROLAR_GANHO;                    // mão para baixo → a página desce
+      if (Math.abs(mao.acum) >= 10) { const px = Math.trunc(mao.acum); mao.acum -= px; rolarPx(px); }
+    }
+  } else if (!mao.punho && !novo) {
+    const g = GANHO_MAO * (1 + Math.min(2, (Math.hypot(dx, dy) / dt) * 1.6));     // mão rápida anda mais
+    const nx = c01(mao.cx + dx * g), ny = c01(mao.cy + dy * g * 1.2);
+    if (Math.abs(nx - mao.cx) > 0.0003 || Math.abs(ny - mao.cy) > 0.0003) {
+      mao.cx = nx; mao.cy = ny;
+      comandar({ a: "m", x: +nx.toFixed(4), y: +ny.toFixed(4) });
+    }
+  }
+  mao.hist.push({ t: agora, x: mao.cx, y: mao.cy });
+  while (mao.hist.length && mao.hist[0].t < agora - 500) mao.hist.shift();
+  informarMao(agora);
+}
+
+async function ligarMao() {
+  if (maoLigada || maoCarregando) return;
+  const recusar = motivo => { enviar({ t: "mao", on: false, erro: motivo }); maoInfo("Não liguei: " + motivo + ".", "warn"); };
+  if (!controleAtivo()) return recusar(motivoControle());
+  if (!cameraPronta) return recusar("ligue a câmera no Mac (passo 1)");
+  maoCarregando = true; maoUI();
+  try {
+    if (!maoDetector) {
+      const v = await arquivosVisao();
+      const op = delegate => ({ baseOptions: { modelAssetPath: MODEL_MAO, delegate }, runningMode: "VIDEO", numHands: 1 });
+      try { maoDetector = await HandLandmarker.createFromOptions(v, op("GPU")); }
+      catch { maoDetector = await HandLandmarker.createFromOptions(v, op("CPU")); }
+    }
+  } catch (e) { maoCarregando = false; maoUI(); return recusar("não consegui carregar o modelo da mão"); }
+  maoCarregando = false;
+  ativarMao();
+}
+function ativarMao() {
+  maoLigada = true;
+  Object.assign(mao, { cx: 0.5, cy: 0.5, sx: null, sy: null, vista: false, pinca: false, rolando: false, punho: false, acum: 0, passos: 0, hist: [] });
+  maoUI(); informarMao(performance.now(), true);
+  maoInfo("Ligado. Mão aberta move · 👌 polegar + indicador clica · 👌 segurando e subindo/descendo rola · ✊ pausa.", "ok");
+  log("Mouse pela mão ligado");
+}
+function desligarMao() {
+  if (!maoLigada) return;
+  maoLigada = false; mao.vista = false; mao.pinca = false; mao.rolando = false;
+  maoUI(); enviar({ t: "mao", on: false });
+  maoInfo("Desligado. Liga por aqui ou pelo botão ✋ no VR.");
+  log("Mouse pela mão desligado");
+}
+$("btnMao").onclick = () => { if (maoLigada) desligarMao(); else ligarMao(); };
+
 /* ================= Tela do Mac no VR (etapa 2) ================= */
 async function compartilharTela() {
   if (telaStream) { pararTela(); return; }
@@ -516,8 +659,10 @@ $("btnTela").onclick = compartilharTela;
 let landmarker, desenho, ultimoTempoVideo = -1, ultimoEnvio = 0, cameraPronta = false;
 let quadros = 0, ultimoFps = performance.now();
 
+let visao = null;
+async function arquivosVisao() { return visao || (visao = await FilesetResolver.forVisionTasks(WASM)); }
 async function carregarModelo() {
-  const vision = await FilesetResolver.forVisionTasks(WASM);
+  const vision = await arquivosVisao();
   const opcoes = delegate => ({ baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: "VIDEO", numPoses: 1 });
   try { landmarker = await PoseLandmarker.createFromOptions(vision, opcoes("GPU")); log("Modelo carregado (GPU)"); }
   catch { landmarker = await PoseLandmarker.createFromOptions(vision, opcoes("CPU")); log("Modelo carregado (CPU)"); }
@@ -586,6 +731,15 @@ function processarQuadro() {
     if (agora - ultimoEnvio > 500) { ultimoEnvio = agora; enviar({ t: "sem_corpo" }); }
   }
 
+  if (maoLigada && maoDetector) {
+    const lm = maoDetector.detectForVideo(video, agora).landmarks[0] || null;
+    if (lm) {
+      desenho.drawConnectors(lm, HandLandmarker.HAND_CONNECTIONS, { color: mao.pinca ? "#ffb547" : "#ffffff", lineWidth: 3 });
+      desenho.drawLandmarks(lm, { color: "#ffb547", radius: 2 });
+    }
+    processarMao(lm, agora);
+  }
+
   quadros++;
   if (agora - ultimoFps > 1000) { $("fps").textContent = quadros; quadros = 0; ultimoFps = agora; }
 }
@@ -652,6 +806,9 @@ relogio.onmessage = e => {
   if (e.data === "batida") enviarTodos({ t: "batida" });      // "estou vivo", 4x por segundo
   else if (document.hidden) processarQuadro();                // em segundo plano, o worker toca o reconhecimento
 };
+
+// usado só pelos testes automáticos
+window.__mac = { processarMao, ativarMao, mao };
 
 desenharPendentes();
 atualizarControle();

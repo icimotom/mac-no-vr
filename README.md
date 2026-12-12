@@ -1,4 +1,4 @@
-# VR Yudi · Mac no VR (versão 3.2)
+# VR Yudi · Mac no VR (versão 3.3)
 
 **Celular:** https://icimotom.github.io/mac-no-vr/celular.html · **Pasta no Mac:** Documentos › VR-Yudi › conexao-mac-celular · **Repositório:** https://github.com/icimotom/mac-no-vr
 
@@ -8,7 +8,7 @@ Com o iPhone no óculos VR você:
 
 1. **Vê o seu corpo** como um avatar (a câmera do Mac reconhece 33 pontos do corpo).
 2. **Vê a tela do Mac** gigante, como um cinema.
-3. **Controla o Mac**: mouse pelo olhar, clique, rolagem, teclado virtual, volume.
+3. **Controla o Mac**: mouse pelo olhar ou **pela mão**, clique, rolagem, teclado virtual, ditado, volume.
 
 O Mac cuida do corpo e da tela. O celular cuida da cabeça (giroscópio) e mostra tudo em tela dividida.
 
@@ -44,7 +44,7 @@ O Mac cuida do corpo e da tela. O celular cuida da cabeça (giroscópio) e mostr
 1. Aponte a câmera para o **QR code** da página do Mac e toque no link. Ele já vem com o código e conecta sozinho. (Sem QR: abra https://icimotom.github.io/mac-no-vr/, toque em "Abrir no celular", digite o código de 4 números e toque em **Conectar**.)
 2. Toque em **Entrar no VR** e permita o movimento. Coloque no óculos.
 
-Os dois precisam estar na mesma Wi-Fi. No topo das duas páginas aparece a versão (v3.2). Se forem diferentes, o VR avisa: envie o `celular.html` novo para o GitHub e recarregue o Mac.
+Os dois precisam estar na mesma Wi-Fi. No topo das duas páginas aparece a versão (v3.3). Se forem diferentes, o VR avisa: envie o `celular.html` novo para o GitHub e recarregue o Mac.
 
 ## Dentro do VR
 
@@ -55,6 +55,7 @@ Olhe um pouco para baixo para ver a barra:
 | Botão | O que faz |
 |---|---|
 | 🖱 Mouse | Liga ou desliga o mouse pelo olhar. Ligado, o cursor do Mac segue a sua mira na tela |
+| ✋ Mão | Liga o **mouse pela mão** (a câmera do Mac vê a sua mão). Desliga o mouse pelo olhar |
 | 👁 Auto-clique | Ligado: parar o olhar 1 s num ponto da tela dá um clique. Desligue para assistir sem clicar sem querer |
 | ⌨️ Teclado | Abre o teclado virtual abaixo da tela, no lugar da barra (cada tecla leva 0,5 s de olhar). **✕ fechar** traz a barra de volta |
 | 🎤 ditar (no teclado) | Liga o ditado: o que você falar perto do Mac é digitado. Olhe de novo para desligar |
@@ -75,6 +76,23 @@ Olhe um pouco para baixo para ver a barra:
 O anel verde na tela mostra na hora onde o clique vai cair. O cursor de verdade aparece logo depois, com o pequeno atraso do vídeo.
 
 **Toque longo** na tela do celular volta ao painel. Com o Mouse desligado, o toque rápido recentraliza.
+
+### Mouse pela mão
+
+Fique de frente para a câmera do Mac, com a mão aparecendo na imagem. Funciona como um trackpad no ar:
+
+| Gesto | O que faz |
+|---|---|
+| ✋ Mão aberta se movendo | Move o cursor. Movimento rápido anda mais, devagar dá precisão |
+| 👌 Juntar polegar e indicador e soltar (outros dedos abertos) | Clique |
+| 👌 Juntar, **segurar** e mover a mão para cima ou para baixo | Rola a página, como arrastar a barra lateral |
+| ✊ Mão fechada | Pausa: reposicione a mão sem mexer o cursor |
+
+No VR, o anel na tela mostra onde está o cursor: **verde** movendo, **amarelo** com a pinça fechada, **azul** rolando, **apagado** quando a câmera não vê a mão. Na imagem da câmera do Mac a mão aparece desenhada.
+
+Liga pelo botão ✋ no VR ou pelo passo 5 da página do Mac (bom para treinar sem o óculos). Precisa da câmera ligada (passo 1) e do controle permitido (passo 3).
+
+Ajustes finos ficam no começo da seção "Mouse pela mão" do `mac.html`: `GANHO_MAO` (velocidade), `PINCA_ENTRA`/`PINCA_SAI` (sensibilidade do clique), `ROLAR_GANHO`.
 
 ### Exemplo: abrir um vídeo no YouTube
 1. Ligue 🖱 Mouse. Olhe para a barra de busca do YouTube e segure 1 s (clique).
@@ -128,9 +146,11 @@ O `servidor.py` vai junto só como cópia de segurança: ele roda no Mac, não n
 | `tela_parou` | Mac → celular | — | O Mac parou de mostrar a tela |
 | `ping` / `pong` | celular ↔ Mac | `ts` | Latência |
 | `ditado` | Mac → celular | `on`, `txt`, `erro` | Ditado ligado/desligado e o trecho que está sendo ouvido |
+| `mao` | Mac → celular | `on`, `x`, `y`, `v`, `p`, `r`, `erro` | Mouse pela mão: posição do cursor, mão visível, pinça, rolando |
+| `mao_clique` | Mac → celular | — | A mão clicou (o VR toca um bip) |
 | `c` | celular → Mac | `a` + dados | Comando de controle (abaixo) |
 
-Comandos (`a`): `m` (mover: `x`, `y` de 0 a 1, `n` sequência) · `clique` (`x`, `y`) · `rolar` (`d` ±1) · `tecla` (`k`: enter, apagar, espaco, tab, esc, setas, voltar, avancar, telacheia) · `texto` (`s`, até 8 caracteres) · `vol` (`d` ±1) · `ditar` (`on`).
+Comandos (`a`): `m` (mover: `x`, `y` de 0 a 1, `n` sequência) · `clique` (`x`, `y`) · `rolar` (`d` ±1) · `tecla` (`k`: enter, apagar, espaco, tab, esc, setas, voltar, avancar, telacheia) · `texto` (`s`, até 8 caracteres) · `vol` (`d` ±1) · `ditar` (`on`) · `mao` (`on`). No modo mão, o próprio `mac.html` calcula o cursor e fala direto com o `servidor.py` (inclusive `rolar` com `px` para rolagem suave), sem passar pelo celular.
 
 **Ditado:** usa o reconhecimento de fala do Chrome no Mac (`SpeechRecognition`, pt-BR) e o **microfone do Mac**. Precisa de internet, porque o Chrome manda o áudio para o serviço de fala do Google. As frases prontas são digitadas pelo mesmo caminho do teclado. Não coloca pontuação sozinho.
 
@@ -166,6 +186,7 @@ Se o celular ficar 1 s sem receber nada do Mac, ele fecha a conexão e reconecta
 - **Funcionou em uso real (Mac + iPhone):** corpo no VR, reconexão automática, tela do Mac no VR.
 - **Testado em laboratório, com dois navegadores e o programa em modo simulado:** autorização de aparelho, bloqueio de comandos de aparelho não autorizado, mouse pelo olhar, auto-clique, teclado, barra de botões, token e checagem de origem do `servidor.py`.
 - **Testado só com um reconhecedor de fala falso:** o caminho do ditado (botão 🎤 → Mac → texto digitado). O reconhecimento real do Chrome, com microfone, ainda não.
+- **Testado com mãos simuladas:** a lógica do mouse pela mão (mover, clique por pinça, rolar, pausa com a mão fechada). O reconhecimento real da mão pela câmera, e os valores de velocidade e sensibilidade, ainda não.
 - **Ainda não testado num Mac de verdade:** a parte do `servidor.py` que move o mouse e digita no macOS (CoreGraphics), a permissão de Acessibilidade e o atalho `.command`.
 
 ## Limitações conhecidas
@@ -178,7 +199,7 @@ Se o celular ficar 1 s sem receber nada do Mac, ele fecha a conexão e reconecta
 ## Próximas ideias
 
 - Modo 100% local (https no próprio Mac, sem tiiny e sem internet), bom para sala de aula.
-- Mão pela câmera do celular para "pegar" e arrastar janelas.
+- Arrastar janelas e duplo clique com a mão.
 - Acentos e atalhos (copiar, colar, trocar de aba) no teclado.
 
 ## Tecnologias

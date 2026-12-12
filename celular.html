@@ -56,7 +56,7 @@
 import * as THREE from "three";
 import { StereoEffect } from "three/addons/effects/StereoEffect.js";
 
-const VERSAO = "3.2";
+const VERSAO = "3.3";
 const PREFIXO = "vryudi-";
 const SEM_NOTICIA_MS = 1000;     // 1 s sem nada do Mac → reconecta
 const FONTE = "-apple-system, 'Helvetica Neue', 'Apple Color Emoji', sans-serif";
@@ -77,9 +77,11 @@ let telaTex = null, telaAtiva = false, precisaSom = false, larguraTela = 3.6, mo
 let mouseOn = false, cliqueOlhar = true, tecladoAberto = false, maiuscula = false;
 let naTela = false, px = 0.5, py = 0.5, seqMouse = 0, ultimoMove = 0, ultPx = -1, ultPy = -1;
 let ancX = 0, ancY = 0, tempoParado = 0, armado = false, pulso = 0;
-let olhando = null, tempoOlhar = 0;
+let olhando = null, tempoOlhar = 0, trocouUI = false;
 // ditado (o microfone é o do Mac)
 let ditando = false, parcialDitado = "";
+// mouse pela mão (a câmera do Mac vê a mão e manda a posição do cursor)
+let maoOn = false, maoVista = false, maoPinca = false, maoRol = false, maoX = 0.5, maoY = 0.5, maoDX = 0.5, maoDY = 0.5;
 // avisos e VR
 let aviso = null, chavePlaca = "\u0000", modoVR = false, actx = null;
 let ori = null, offsetAlfa = 0, toqueInicio = 0;
@@ -216,7 +218,8 @@ const placaMundo = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6),
 placaMundo.position.set(0, 2.6, -2.5); cena.add(placaMundo);
 const placaHUD = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.11),
   new THREE.MeshBasicMaterial({ map: placaTex, transparent: true, depthTest: false, fog: false }));
-placaHUD.position.set(0, 0.27, -0.8);     // no alto da visão, sem tapar a tela placaHUD.renderOrder = 998; placaHUD.visible = false; camera.add(placaHUD);
+placaHUD.position.set(0, 0.27, -0.8);     // no alto da visão, sem tapar a tela
+placaHUD.renderOrder = 998; placaHUD.visible = false; camera.add(placaHUD);
 
 function escreverPlaca(l1, l2 = "") {
   const c = placaCanvas.getContext("2d");
@@ -238,6 +241,7 @@ function diagnostico() {
 function textoPlaca() {
   if (aviso && performance.now() < aviso.ate) return [aviso.l1, aviso.l2];
   const d = diagnostico(); if (d) return d;
+  if (maoOn && telaAtiva && !maoVista) return ["✋ Não vejo a sua mão", "mostre a mão aberta para a câmera do Mac"];
   if (ditando) return ["🎤 Ouvindo…", parcialDitado || "fale agora · olhe o 🎤 de novo para parar"];
   if (conn && conn.open && autorizado === false) return ["🔐 Autorize este celular", "clique em “Autorizar” na tela do Mac"];
   if (!querConectado) return ["Aguardando o Mac…", "digite o código e conecte"];
@@ -364,20 +368,29 @@ barra.visible = false;
 cena.add(barra);
 const botoesBarra = [];
 function botao(col, fileira, o) {
-  o.x = (col - 3) * 0.23; o.y = fileira === 0 ? 0.115 : -0.115;
+  o.x = (col - (fileira === 0 ? 3.5 : 3)) * 0.23;      // 8 botões em cima, 7 embaixo
+  o.y = fileira === 0 ? 0.115 : -0.115;
   const b = criarBotao(barra, o); botoesBarra.push(b); return b;
 }
 // fileira de cima: controle do Mac
 botao(0, 0, { icone: "🖱", rotulo: "Mouse", estado: () => mouseOn && estadoMac.controle,
-  acao: () => { if (mouseOn) { mouseOn = false; } else if (precisaControle()) { mouseOn = true; avisar("🖱 Mouse ligado", cliqueOlhar ? "pare o olhar 1 s para clicar" : "toque na tela para clicar", 3000); } } });
-botao(1, 0, { icone: "👁", rotulo: "Auto-clique", estado: () => cliqueOlhar,
+  acao: () => { if (mouseOn) { mouseOn = false; } else if (precisaControle()) { mouseOn = true; if (maoOn) comando({ a: "mao", on: false }); avisar("🖱 Mouse ligado", cliqueOlhar ? "pare o olhar 1 s para clicar" : "toque na tela para clicar", 3000); } } });
+botao(1, 0, { icone: "✋", rotulo: "Mão", estado: () => maoOn && estadoMac.controle,
+  acao: () => {
+    if (maoOn) { comando({ a: "mao", on: false }); return; }
+    if (!precisaControle()) return;
+    mouseOn = false;
+    comando({ a: "mao", on: true });
+    avisar("✋ Ligando o mouse pela mão…", "mão aberta move · 👌 clica · ✊ pausa", 5000);
+  } });
+botao(2, 0, { icone: "👁", rotulo: "Auto-clique", estado: () => cliqueOlhar,
   acao: () => { cliqueOlhar = !cliqueOlhar; avisar(cliqueOlhar ? "👁 Auto-clique ligado" : "👁 Auto-clique desligado", cliqueOlhar ? "parar o olhar 1 s = clique" : "clique com toque na tela ou braço direito", 3500); } });
-botao(2, 0, { icone: "⌨️", rotulo: "Teclado", estado: () => tecladoAberto,
+botao(3, 0, { icone: "⌨️", rotulo: "Teclado", estado: () => tecladoAberto,
   acao: () => { if (tecladoAberto || precisaControle()) { tecladoAberto = !tecladoAberto; atualizarUI(); } } });
-botao(3, 0, { icone: "⬆️", rotulo: "Subir", repetir: true, acao: () => { if (precisaControle()) comando({ a: "rolar", d: 1 }); } });
-botao(4, 0, { icone: "⬇️", rotulo: "Descer", repetir: true, acao: () => { if (precisaControle()) comando({ a: "rolar", d: -1 }); } });
-botao(5, 0, { icone: "⬅️", rotulo: "Voltar", acao: () => { if (precisaControle()) comando({ a: "tecla", k: "voltar" }); } });
-botao(6, 0, { icone: "⏯", rotulo: "Play/Pausa", acao: () => { if (precisaControle()) comando({ a: "tecla", k: "espaco" }); } });
+botao(4, 0, { icone: "⬆️", rotulo: "Subir", repetir: true, acao: () => { if (precisaControle()) comando({ a: "rolar", d: 1 }); } });
+botao(5, 0, { icone: "⬇️", rotulo: "Descer", repetir: true, acao: () => { if (precisaControle()) comando({ a: "rolar", d: -1 }); } });
+botao(6, 0, { icone: "⬅️", rotulo: "Voltar", acao: () => { if (precisaControle()) comando({ a: "tecla", k: "voltar" }); } });
+botao(7, 0, { icone: "⏯", rotulo: "Play/Pausa", acao: () => { if (precisaControle()) comando({ a: "tecla", k: "espaco" }); } });
 // fileira de baixo: som e visual
 botao(0, 1, { icone: "🔉", rotulo: "Vol −", repetir: true, acao: () => { if (precisaControle()) comando({ a: "vol", d: -1 }); } });
 botao(1, 1, { icone: "🔊", rotulo: "Vol +", repetir: true, acao: () => { if (precisaControle()) comando({ a: "vol", d: 1 }); } });
@@ -399,6 +412,7 @@ const teclas = [], teclasLetra = [];
 function atualizarUI() {
   barra.visible = telaAtiva && !tecladoAberto;
   teclado.visible = telaAtiva && tecladoAberto;
+  trocouUI = true;      // o que aparecer embaixo do olhar agora só vale depois de desviar o olhar
 }
 {
   const P = 0.13, T = 0.12;                         // passo e tamanho da tecla (metros)
@@ -496,7 +510,12 @@ function atualizarOlhar(dt) {
   const lista = tecladoAberto ? teclas : botoesBarra;
   const hit = raio.intersectObjects(lista, false)[0];
   const alvo = hit ? hit.object : null;
-  if (alvo !== olhando) { soltarAlvo(); olhando = alvo; tempoOlhar = 0; if (alvo) alvo.scale.setScalar(1.12); }
+  if (!alvo) trocouUI = false;
+  if (alvo !== olhando) {
+    soltarAlvo(); olhando = alvo; tempoOlhar = 0;
+    if (alvo) { alvo.scale.setScalar(1.12); if (trocouUI) tempoOlhar = -1e9; }
+    trocouUI = false;
+  }
   if (olhando) {
     naTela = false; ponteiro.visible = false;
     const u = olhando.userData;
@@ -509,7 +528,10 @@ function atualizarOlhar(dt) {
     return;
   }
 
-  // 2) mouse: onde a mira encosta na tela do Mac
+  // 2) mouse pela mão: quem manda no cursor é a mão (o ponteiro é desenhado em atualizarPonteiroMao)
+  if (maoOn) { naTela = false; zerar(); return; }
+
+  // 3) mouse pela cabeça: onde a mira encosta na tela do Mac
   const h = mouseOn && estadoMac.controle ? raio.intersectObject(tela, false)[0] : null;
   if (!h || !h.uv) { naTela = false; ponteiro.visible = false; zerar(); return; }
   const ux = h.uv.x, uy = 1 - h.uv.y;
@@ -538,6 +560,20 @@ function atualizarOlhar(dt) {
   tempoParado += dt;
   carga.scale.setScalar(Math.max(0.001, Math.min(1, (tempoParado - 0.25) / (TEMPO_CLIQUE - 0.25))));
   if (tempoParado >= TEMPO_CLIQUE) { clicar(); armado = false; zerar(); }
+}
+// No modo mão, o anel mostra onde o Mac colocou o cursor: verde = movendo, amarelo = pinça, azul = rolando
+function atualizarPonteiroMao() {
+  if (!(maoOn && telaAtiva && estadoMac.controle)) {
+    ponteiro.material.color.set(0x3ddc97); ponteiro.material.opacity = 0.95;
+    return;
+  }
+  maoDX += (maoX - maoDX) * 0.35; maoDY += (maoY - maoDY) * 0.35;      // desliza entre as atualizações
+  pulso *= 0.86;
+  ponteiro.visible = true;
+  ponteiro.material.opacity = maoVista ? 0.95 : 0.3;
+  ponteiro.material.color.set(maoRol ? 0x6aa8ff : maoPinca ? 0xffb547 : 0x3ddc97);
+  ponteiro.position.set((maoDX - 0.5) * tela.scale.x, (0.5 - maoDY) * tela.scale.y, 0.01);
+  ponteiro.scale.setScalar((larguraTela / 3.6) * (1 + pulso * 1.6));
 }
 function soltarAlvo() { if (olhando) olhando.scale.setScalar(1); olhando = null; }
 
@@ -694,8 +730,18 @@ function abrir(codigo) {
         break;
       case "estado":
         estadoMac.tela = !!d.tela; estadoMac.controle = !!d.controle; estadoMac.motivo = String(d.motivo || "").slice(0, 60);
-        if (!estadoMac.controle) { ditando = false; if (tecladoAberto) { tecladoAberto = false; atualizarUI(); } }
+        if (!estadoMac.controle) { ditando = false; maoOn = false; if (tecladoAberto) { tecladoAberto = false; atualizarUI(); } }
         break;
+      case "mao":
+        maoOn = !!d.on;
+        if (maoOn) {
+          mouseOn = false;
+          if (typeof d.x === "number" && typeof d.y === "number") { maoX = d.x; maoY = d.y; }
+          maoVista = !!d.v; maoPinca = !!d.p; maoRol = !!d.r;
+        }
+        if (d.erro) avisar("✋ Mão indisponível", String(d.erro).slice(0, 60), 6000);
+        break;
+      case "mao_clique": pulso = 1; bip(1250); break;
       case "ditado":
         ditando = !!d.on; parcialDitado = ditando ? String(d.txt || "").slice(-48) : "";
         if (d.erro) avisar("🎤 Ditado indisponível", String(d.erro).slice(0, 60), 6000);
@@ -706,7 +752,7 @@ function abrir(codigo) {
     if (c !== conn) return;          // conexão antiga, ignorar
     status("Conexão perdida, reconectando…", "warn");
     clearInterval(timerPing);
-    estadoMac.controle = false; ditando = false;
+    estadoMac.controle = false; ditando = false; maoOn = false;
     agendarReconexao();
   });
 }
@@ -727,6 +773,7 @@ function quadro() {
   aplicarOrientacao();
   atualizarAvatar();
   atualizarOlhar(dt);
+  atualizarPonteiroMao();
   sincronizarBotoes();
   atualizarPlaca();
 
@@ -746,7 +793,7 @@ renderer.setAnimationLoop(quadro);
 // usado só pelos testes automáticos
 window.__vr = { mostrarTela, esconderTela, estadoMac, quadro, camera, barra, teclado, botoesBarra, teclas,
   get conn() { return conn; }, set conn(v) { conn = v; },
-  get estado() { return { mouseOn, tecladoAberto, naTela, px, py, telaAtiva, modoCinema, larguraTela, maiuscula, ditando }; } };
+  get estado() { return { mouseOn, tecladoAberto, naTela, px, py, telaAtiva, modoCinema, larguraTela, maiuscula, ditando, maoOn, maoX, maoY, maoVista, maoPinca }; } };
 </script>
 </body>
 </html>

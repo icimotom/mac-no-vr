@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-VR Yudi · programa do Mac (versão 3.0)
+VR Yudi · programa do Mac (versão 3.3)
 
 Faz duas coisas:
   1. Entrega as páginas (mac.html etc.) em http://localhost:8000
@@ -32,7 +32,7 @@ import time
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
-VERSAO = "3.0"
+VERSAO = "3.3"
 PASTA = os.path.dirname(os.path.abspath(__file__))
 TOKEN = secrets.token_urlsafe(24)
 PORTAS = range(8000, 8010)
@@ -152,9 +152,9 @@ class ControleMac:
             time.sleep(0.03)
             self._mouse(2, p, 1)                                  # 2 = botão esquerdo subiu
 
-    def rolar(self, d):
+    def rolar(self, px):
         with self.trava:
-            ev = self.cg.CGEventCreateScrollWheelEvent2(None, 0, 1, int(d) * 240, 0, 0)   # em pixels
+            ev = self.cg.CGEventCreateScrollWheelEvent2(None, 0, 1, int(px), 0, 0)        # em pixels
             if ev:
                 self.cg.CGEventPost(0, ev)
                 self.cf.CFRelease(ev)
@@ -204,7 +204,7 @@ class ControleSimulado:
     def tamanho(self): return 1440.0, 900.0
     def mover(self, x, y): print("  [simulado] mover %.3f %.3f" % (x, y), flush=True)
     def clicar(self, x, y): print("  [simulado] clicar %.3f %.3f" % (x, y), flush=True)
-    def rolar(self, d): print("  [simulado] rolar %d" % d, flush=True)
+    def rolar(self, px): print("  [simulado] rolar %d px" % px, flush=True)
     def tecla(self, nome): print("  [simulado] tecla %s" % nome, flush=True)
     def texto(self, s): print("  [simulado] texto %r" % s, flush=True)
     def volume(self, d): print("  [simulado] volume %d" % d, flush=True)
@@ -236,13 +236,18 @@ def executar(cmd):
         if not (_num(x) and _num(y)):
             return False
         (CONTROLE.mover if a == "m" else CONTROLE.clicar)(float(x), float(y))
+    elif a == "rolar" and "px" in cmd:              # rolagem suave (mouse pela mão)
+        px = cmd.get("px")
+        if not _num(px) or px == 0:
+            return False
+        CONTROLE.rolar(int(max(-1500, min(1500, px))))
     elif a in ("rolar", "vol"):
         d = cmd.get("d")
         if not _num(d) or d == 0:
             return False
         d = 1 if d > 0 else -1
         if a == "rolar":
-            CONTROLE.rolar(d)
+            CONTROLE.rolar(d * 240)
         else:
             threading.Thread(target=CONTROLE.volume, args=(d,), daemon=True).start()
     elif a == "tecla":
