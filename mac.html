@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR Yudi · Mac</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+  :root { --bg:#070b1a; --card:#111833; --borda:#1d2650; --txt:#e8ecff; --mut:#8a94c4; --ok:#3ddc97; --warn:#ffb547; --acc:#6aa8ff; --erro:#ff6b81; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,system-ui,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:14px 20px; display:flex; align-items:center; gap:14px; border-bottom:1px solid var(--borda); }
+  header h1 { font-size:18px; margin:0; }
+  .versao { font-size:12px; color:var(--mut); border:1px solid var(--borda); border-radius:99px; padding:2px 8px; }
+  #status { font-size:14px; color:var(--mut); margin-left:auto; }
+  #status.ok { color:var(--ok); } #status.warn { color:var(--warn); }
+  main { display:grid; grid-template-columns: 1fr 360px; gap:16px; padding:16px; max-width:1300px; margin:0 auto; }
+  .cam { position:relative; background:#000; border-radius:14px; overflow:hidden; aspect-ratio:4/3; align-self:start; }
+  .cam video, .cam canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+  .cam .dica { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--mut); }
+  aside { display:flex; flex-direction:column; gap:12px; }
+  .card { background:var(--card); border:1px solid var(--borda); border-radius:14px; padding:14px; }
+  .label { font-size:11px; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; margin-bottom:6px; }
+  #codigo { font-size:54px; font-weight:800; letter-spacing:.15em; color:var(--acc); line-height:1; }
+  .passo { display:flex; gap:10px; align-items:flex-start; }
+  .passo + .passo { margin-top:12px; padding-top:12px; border-top:1px solid var(--borda); }
+  .num { flex:none; width:24px; height:24px; border-radius:50%; background:#26305e; font-size:13px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+  .num.feito { background:var(--ok); color:#04102a; }
+  .passo .corpo { flex:1; min-width:0; }
+  .info { font-size:13px; color:var(--mut); margin-top:6px; line-height:1.4; }
+  .info.ok { color:var(--ok); } .info.warn { color:var(--warn); }
+  button { width:100%; padding:11px; font-size:15px; border:0; border-radius:10px; background:var(--acc); color:#04102a; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.sec { background:#26305e; color:var(--txt); }
+  button.ligado { background:var(--ok); }
+  button.mini { width:auto; padding:6px 12px; font-size:13px; }
+  #cardAuth { border-color:var(--warn); display:none; }
+  .parear { display:flex; gap:14px; align-items:center; }
+  #qr { flex:none; width:132px; height:132px; background:#fff; border-radius:10px; padding:6px; display:flex; align-items:center; justify-content:center; color:#333; font-size:11px; text-align:center; }
+  #qr svg { width:100%; height:100%; display:block; }
+  #linkCel { font-size:11px; color:var(--mut); word-break:break-all; margin-top:8px; }
+  details { margin-top:8px; font-size:12px; color:var(--mut); }
+  details input { width:100%; margin-top:6px; padding:6px 8px; border-radius:8px; border:1px solid var(--borda); background:#060b20; color:var(--txt); font-size:12px; }
+  .pend { display:flex; align-items:center; gap:8px; margin-top:8px; }
+  .pend span { flex:1; font-size:14px; }
+  #gesto { font-size:20px; font-weight:700; }
+  #log { font-size:12px; color:var(--mut); max-height:150px; overflow:auto; white-space:pre-wrap; }
+  @media (max-width: 860px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🖥️ VR Yudi · Mac</h1>
+  <span class="versao" id="versao"></span>
+  <div id="status">Iniciando…</div>
+</header>
+<main>
+  <section class="cam">
+    <div class="dica" id="dica">Clique em “Ligar câmera”</div>
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </section>
+  <aside>
+    <div class="card">
+      <div class="label">Abrir no celular</div>
+      <div class="parear">
+        <div id="qr">QR</div>
+        <div>
+          <div class="info" style="margin-top:0">Aponte a câmera do iPhone para o QR. Ou digite o código:</div>
+          <div id="codigo">····</div>
+          <div class="info">Celulares conectados: <b id="nconn">0</b></div>
+        </div>
+      </div>
+      <div id="linkCel"></div>
+      <details>
+        <summary>Trocar o endereço da página do celular</summary>
+        <input id="linkBase" spellcheck="false" autocomplete="off">
+      </details>
+    </div>
+
+    <div class="card" id="cardAuth">
+      <div class="label">🔐 Novo aparelho pedindo acesso</div>
+      <div class="info">Só autorize se for o seu celular. Depois de autorizado, ele pode ver a tela e controlar este Mac.</div>
+      <div id="pendentes"></div>
+    </div>
+
+    <div class="card">
+      <div class="passo">
+        <div class="num" id="n1">1</div>
+        <div class="corpo">
+          <button id="btnCam">Ligar câmera</button>
+          <div class="info" id="camInfo">Reconhece o seu corpo. FPS: <span id="fps">0</span></div>
+        </div>
+      </div>
+      <div class="passo">
+        <div class="num" id="n2">2</div>
+        <div class="corpo">
+          <button id="btnTela" class="sec">🎬 Mostrar a tela do Mac no VR</button>
+          <div class="info" id="telaInfo">Escolha “Tela inteira” para poder controlar.</div>
+        </div>
+      </div>
+      <div class="passo">
+        <div class="num" id="n3">3</div>
+        <div class="corpo">
+          <button id="btnControle" class="sec">🖱 Permitir controle do Mac</button>
+          <div class="info" id="controleInfo"></div>
+        </div>
+      </div>
+      <div class="passo">
+        <div class="num" id="n4">4</div>
+        <div class="corpo">
+          <button id="btnMic" class="sec">🎤 Liberar microfone para ditado</button>
+          <div class="info" id="micInfo">Opcional. No VR, o botão 🎤 do teclado escreve o que você falar.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Gesto detectado</div>
+      <div id="gesto">—</div>
+    </div>
+
+    <div class="card">
+      <div class="label">Aparelhos autorizados: <span id="nauth">0</span></div>
+      <button id="btnEsquecer" class="sec mini">Esquecer todos</button>
+    </div>
+
+    <div class="card">
+      <div class="label">Registro</div>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver, DrawingUtils }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const VERSAO = "3.2";
+const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const PREFIXO = "vryudi-";          // prefixo do ID no servidor de pareamento
+const ENVIOS_POR_SEG = 25;          // poses por segundo enviadas ao celular
+const TECLAS = new Set(["enter","apagar","espaco","tab","esc","esquerda","direita","baixo","cima","voltar","avancar","telacheia"]);
+
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("overlay"), ctx = canvas.getContext("2d");
+$("versao").textContent = "v" + VERSAO;
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  $("log").textContent = `[${t}] ${msg}\n` + $("log").textContent.slice(0, 6000);
+}
+function status(msg, tipo = "") { $("status").textContent = msg; $("status").className = tipo; }
+const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const ler = k => { try { return localStorage.getItem(k); } catch { return null; } };
+
+/* ================= Estado geral ================= */
+const conns = new Set();
+const pendentes = new Map();                 // id do aparelho → conexão esperando autorização
+const chamadas = new Map();                  // id PeerJS do celular → chamada de vídeo
+let autorizados = new Set();
+try { autorizados = new Set(JSON.parse(ler("vryudi_autorizados") || "[]")); } catch {}
+let peer;
+let telaStream = null, telaMonitor = false;
+let controleLigado = ler("vryudi_controle") === "1";
+const servidor = { ok: false, acess: false, token: "", modo: "" };
+let ultimoEstado = "";
+let gestoAtual = "SEM_CORPO", candidato = "", contagem = 0;
+
+/* ================= Link e QR para abrir no celular ================= */
+// A página do celular fica no GitHub Pages (https, exigido pelo iPhone para o giroscópio).
+const LINK_PADRAO = "https://icimotom.github.io/mac-no-vr/celular.html";
+function linkBase() {
+  const v = (ler("vryudi_link") || "").trim();
+  if (/^https:\/\/\S+$/.test(v)) return v;
+  // se esta própria página já está num site https, o celular.html está ao lado dela
+  if (location.protocol === "https:") return new URL("celular.html", location.href).href;
+  return LINK_PADRAO;
+}
+function desenharQR() {
+  const codigo = $("codigo").textContent;
+  if (!/^\d{4}$/.test(codigo)) return;
+  const url = linkBase() + "?codigo=" + codigo;
+  $("linkCel").textContent = url;
+  try {
+    const q = qrcode(0, "M"); q.addData(url); q.make();
+    $("qr").innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  } catch { $("qr").textContent = "QR indisponível. Use o link abaixo."; }
+}
+$("linkBase").value = linkBase();
+$("linkBase").addEventListener("change", () => {
+  const v = $("linkBase").value.trim();
+  guardar("vryudi_link", /^https:\/\/\S+$/.test(v) ? v : "");
+  $("linkBase").value = linkBase();
+  desenharQR();
+});
+
+/* ================= Conexão (PeerJS / WebRTC) ================= */
+function codigoNovo() { return String(Math.floor(1000 + Math.random() * 9000)); }
+
+function iniciarPeer(tentativa = 0) {
+  const codigo = (tentativa === 0 && ler("vryudi_codigo")) || codigoNovo();
+  peer = new Peer(PREFIXO + codigo);
+
+  peer.on("open", () => {
+    guardar("vryudi_codigo", codigo);
+    $("codigo").textContent = codigo;
+    desenharQR();
+    atualizarConexoes();
+    log("Pareamento ativo com o código " + codigo);
+  });
+
+  peer.on("connection", conn => {
+    conn.autorizado = false; conn.seqMouse = -1; conn.info = null;
+    conn.on("open", () => {
+      conns.add(conn);
+      atualizarConexoes();
+      conn.send({ t: "oi", de: "mac", v: VERSAO });
+    });
+    conn.on("data", d => {
+      if (!d || typeof d !== "object") return;
+      if (d.t === "ping") conn.send({ t: "pong", ts: d.ts });
+      else if (d.t === "oi") tratarOi(conn, d);
+      else if (d.t === "c") tratarComando(conn, d);
+    });
+    conn.on("close", () => {
+      conns.delete(conn);
+      if (conn.info && pendentes.get(conn.info.id) === conn) { pendentes.delete(conn.info.id); desenharPendentes(); }
+      try { chamadas.get(conn.peer)?.close(); } catch {}
+      atualizarConexoes();
+      if (ditando && ![...conns].some(c => c.autorizado)) pararDitado();   // ninguém ouvindo: desliga o microfone
+    });
+    conn.on("error", e => log("Erro na conexão: " + e));
+  });
+
+  peer.on("error", e => {
+    if (e.type === "unavailable-id" && tentativa < 5) { peer.destroy(); iniciarPeer(tentativa + 1); }
+    else { status("Erro: " + e.type, "warn"); log("Erro PeerJS: " + e.type); }
+  });
+  peer.on("disconnected", () => { try { peer.reconnect(); } catch {} });
+}
+
+function atualizarConexoes() {
+  const n = [...conns].filter(c => c.autorizado).length;
+  $("nconn").textContent = n;
+  if (n) status("Conectado ao celular ✔", "ok");
+  else if (pendentes.size) status("Um aparelho está pedindo autorização", "warn");
+  else status("Pronto. Aguardando o celular…", "warn");
+}
+
+// Dados do corpo, tela e estado só vão para aparelhos autorizados
+function enviar(msg) { for (const c of conns) if (c.open && c.autorizado) { try { c.send(msg); } catch {} } }
+function enviarTodos(msg) { for (const c of conns) if (c.open) { try { c.send(msg); } catch {} } }
+
+/* ================= Autorização de aparelhos ================= */
+function tratarOi(conn, d) {
+  const id = typeof d.id === "string" && /^[0-9a-f]{32}$/.test(d.id) ? d.id : null;
+  conn.info = { id, nome: String(d.de || "celular").slice(0, 20), v: String(d.v || "antiga").slice(0, 10) };
+  if (conn.info.v !== VERSAO)
+    log(`⚠️ O celular está na versão ${conn.info.v} e o Mac na ${VERSAO}. Atualize o celular.html no tiiny.host.`);
+  if (!id) return;
+  if (autorizados.has(id)) autorizar(conn, false);
+  else {
+    pendentes.set(id, conn);
+    conn.send({ t: "auth", ok: false });
+    desenharPendentes(); atualizarConexoes();
+    log("Novo aparelho pedindo acesso: " + conn.info.nome);
+  }
+}
+
+function autorizar(conn, lembrar) {
+  conn.autorizado = true;
+  if (lembrar) { autorizados.add(conn.info.id); guardar("vryudi_autorizados", JSON.stringify([...autorizados])); }
+  pendentes.delete(conn.info.id);
+  desenharPendentes(); atualizarConexoes();
+  conn.send({ t: "auth", ok: true });
+  conn.send(estadoAtual());
+  ligarTelaPara(conn);
+  log("Celular conectado e autorizado: " + conn.info.nome);
+}
+
+function desenharPendentes() {
+  const caixa = $("pendentes");
+  caixa.textContent = "";
+  for (const [id, conn] of pendentes) {
+    const linha = document.createElement("div"); linha.className = "pend";
+    const nome = document.createElement("span"); nome.textContent = "📱 " + conn.info.nome;
+    const sim = document.createElement("button"); sim.className = "mini"; sim.textContent = "Autorizar";
+    sim.onclick = () => autorizar(conn, true);
+    const nao = document.createElement("button"); nao.className = "mini sec"; nao.textContent = "Recusar";
+    nao.onclick = () => { pendentes.delete(id); try { conn.close(); } catch {} desenharPendentes(); atualizarConexoes(); };
+    linha.append(nome, sim, nao); caixa.append(linha);
+  }
+  $("cardAuth").style.display = pendentes.size ? "block" : "none";
+  $("nauth").textContent = autorizados.size;
+}
+$("btnEsquecer").onclick = () => {
+  autorizados.clear(); guardar("vryudi_autorizados", "[]");
+  for (const c of [...conns]) { c.autorizado = false; try { c.close(); } catch {} }
+  pararTela(); desenharPendentes();
+  log("Todos os aparelhos foram esquecidos");
+};
+
+/* ================= Controle do Mac (etapa 3) ================= */
+function controleAtivo() { return servidor.ok && servidor.acess && controleLigado && !!telaStream && telaMonitor; }
+function motivoControle() {
+  if (!servidor.ok) return "abra o Mac pelo Iniciar-VR-Yudi";
+  if (!servidor.acess) return "falta liberar Acessibilidade no Mac";
+  if (!controleLigado) return "ligue “Permitir controle” no Mac";
+  if (!telaStream) return "mostre a tela do Mac primeiro";
+  if (!telaMonitor) return "compartilhe a Tela inteira";
+  return "";
+}
+function estadoAtual() { return { t: "estado", tela: !!telaStream, controle: controleAtivo(), motivo: motivoControle() }; }
+
+function atualizarControle() {
+  const b = $("btnControle"), info = $("controleInfo");
+  b.textContent = controleLigado ? "🖱 Controle permitido (clique para bloquear)" : "🖱 Permitir controle do Mac";
+  b.className = controleLigado ? "ligado" : "sec";
+  $("n3").className = "num" + (controleAtivo() ? " feito" : "");
+  if (!servidor.ok) { info.className = "info warn"; info.textContent = "Programa de controle não encontrado. Abra pelo arquivo Iniciar-VR-Yudi (veja o README)."; }
+  else if (!servidor.acess) { info.className = "info warn"; info.textContent = "Falta a permissão: Ajustes do Sistema › Privacidade e Segurança › Acessibilidade › ligue o Terminal."; }
+  else if (controleAtivo()) { info.className = "info ok"; info.textContent = "Ativo: o celular autorizado move o mouse e digita."; }
+  else { info.className = "info"; info.textContent = controleLigado ? "Falta: " + motivoControle() + "." : "Desligado. O celular só assiste."; }
+  if (!controleAtivo() && ditando) pararDitado();
+  const e = estadoAtual(), chave = JSON.stringify(e);
+  if (chave !== ultimoEstado) { ultimoEstado = chave; enviar(e); }
+}
+$("btnControle").onclick = () => {
+  controleLigado = !controleLigado;
+  guardar("vryudi_controle", controleLigado ? "1" : "0");
+  log(controleLigado ? "Controle do Mac permitido" : "Controle do Mac bloqueado");
+  atualizarControle();
+};
+
+async function consultarServidor() {
+  try {
+    const r = await fetch("/api/info", { cache: "no-store" });
+    if (!r.ok) throw 0;
+    const j = await r.json();
+    if (!servidor.ok) log("Programa de controle encontrado (" + j.modo + ")");
+    if (j.acessibilidade && servidor.ok && !servidor.acess) log("Permissão de Acessibilidade liberada ✔");
+    servidor.ok = true; servidor.token = j.token; servidor.acess = !!j.acessibilidade; servidor.modo = j.modo;
+  } catch { servidor.ok = false; servidor.acess = false; }
+  atualizarControle();
+}
+
+// Fila de comandos: manda em lotes e junta movimentos seguidos do mouse
+const fila = []; let enviando = false;
+function comandar(cmd) {
+  const ult = fila[fila.length - 1];
+  if (cmd.a === "m" && ult && ult.a === "m") fila[fila.length - 1] = cmd; else fila.push(cmd);
+  if (fila.length > 200) fila.splice(0, fila.length - 200);
+  bombear();
+}
+async function bombear() {
+  if (enviando || !fila.length) return;
+  enviando = true;
+  const lote = fila.splice(0, 64);
+  try {
+    const r = await fetch("/api/controle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-VR-Token": servidor.token },
+      body: JSON.stringify({ cmds: lote }),
+    });
+    if (r.status === 401 || r.status === 409) consultarServidor();
+  } catch { servidor.ok = false; atualizarControle(); }
+  enviando = false;
+  if (fila.length) bombear();
+}
+
+const num = v => typeof v === "number" && isFinite(v);
+const c01 = v => Math.min(1, Math.max(0, v));
+function tratarComando(conn, d) {
+  if (!conn.autorizado || !controleAtivo()) return;
+  let cmd = null;
+  if (d.a === "ditar") { if (d.on) iniciarDitado(); else pararDitado(); return; }
+  if (d.a === "m" || d.a === "clique") {
+    if (!num(d.x) || !num(d.y)) return;
+    if (d.a === "m" && num(d.n)) { if (d.n <= conn.seqMouse) return; conn.seqMouse = d.n; }   // ignora movimento atrasado
+    cmd = { a: d.a, x: c01(d.x), y: c01(d.y) };
+  } else if (d.a === "rolar" || d.a === "vol") {
+    if (!num(d.d) || d.d === 0) return;
+    cmd = { a: d.a, d: Math.sign(d.d) };
+  } else if (d.a === "tecla") {
+    if (!TECLAS.has(d.k)) return;
+    cmd = { a: "tecla", k: d.k };
+  } else if (d.a === "texto") {
+    if (typeof d.s !== "string" || !d.s.length || d.s.length > 8) return;
+    cmd = { a: "texto", s: d.s };
+  }
+  if (cmd) comandar(cmd);
+}
+
+/* ================= Ditado: fala → texto (microfone do Mac) ================= */
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, ditando = false, inicioRec = 0, falhasRec = 0;
+
+function micInfo(txt, tipo = "") { $("micInfo").textContent = txt; $("micInfo").className = "info" + (tipo ? " " + tipo : ""); }
+function digitarTexto(texto) {
+  if (!controleAtivo() || !texto) return;
+  const cps = [...texto];                          // em pedaços pequenos, que o programa do Mac aceita
+  for (let i = 0; i < cps.length; i += 8) comandar({ a: "texto", s: cps.slice(i, i + 8).join("") });
+}
+function iniciarDitado() {
+  if (ditando) return;
+  if (!Rec) { enviar({ t: "ditado", on: false, erro: "abra a página do Mac no Chrome" }); return; }
+  ditando = true; falhasRec = 0;
+  rec = new Rec();
+  rec.lang = "pt-BR"; rec.continuous = true; rec.interimResults = true;
+  rec.onresult = e => {
+    let parcial = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) { const frase = r[0].transcript.trim(); if (frase) { digitarTexto(frase + " "); log("🎤 " + frase); } }
+      else parcial += r[0].transcript;
+    }
+    enviar({ t: "ditado", on: true, txt: parcial });
+  };
+  rec.onerror = e => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      ditando = false; enviar({ t: "ditado", on: false, erro: "libere o microfone no Mac (passo 4)" });
+      micInfo("Microfone bloqueado. Clique no botão acima e permita.", "warn");
+    } else if (e.error !== "no-speech" && e.error !== "aborted") log("Ditado: " + e.error);
+  };
+  rec.onend = () => {
+    if (!ditando) return;
+    // o Chrome encerra sozinho depois de um tempo de silêncio: religa. Se cair na hora 3 vezes, desiste.
+    falhasRec = performance.now() - inicioRec < 1000 ? falhasRec + 1 : 0;
+    if (falhasRec >= 3) { ditando = false; enviar({ t: "ditado", on: false, erro: "o ditado do Chrome não respondeu" }); micInfo("O ditado parou sozinho. Precisa de internet.", "warn"); return; }
+    try { inicioRec = performance.now(); rec.start(); } catch {}
+  };
+  try { inicioRec = performance.now(); rec.start(); } catch {}
+  enviar({ t: "ditado", on: true, txt: "" });
+  micInfo("🎤 Ouvindo… o que você falar é digitado no Mac.", "ok");
+  log("Ditado ligado");
+}
+function pararDitado() {
+  if (!ditando) return;
+  ditando = false;
+  try { rec && rec.stop(); } catch {}
+  enviar({ t: "ditado", on: false });
+  micInfo("Microfone liberado ✔ Use o 🎤 do teclado no VR.", "ok");
+  log("Ditado desligado");
+}
+$("btnMic").onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    s.getTracks().forEach(t => t.stop());
+    $("n4").className = "num feito"; $("btnMic").className = "ligado"; $("btnMic").textContent = "🎤 Microfone liberado ✔";
+    micInfo(Rec ? "Use o 🎤 do teclado no VR para ditar." : "Este navegador não tem ditado. Use o Chrome.", Rec ? "ok" : "warn");
+  } catch { micInfo("O microfone foi bloqueado. Libere no cadeado ao lado do endereço.", "warn"); }
+};
+(async () => {
+  try {
+    const p = await navigator.permissions.query({ name: "microphone" });
+    if (p.state === "granted") { $("n4").className = "num feito"; $("btnMic").className = "ligado"; $("btnMic").textContent = "🎤 Microfone liberado ✔"; }
+  } catch {}
+})();
+
+/* ================= Tela do Mac no VR (etapa 2) ================= */
+async function compartilharTela() {
+  if (telaStream) { pararTela(); return; }
+  try {
+    telaStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { displaySurface: "monitor", width: { ideal: 1920 }, height: { ideal: 1200 }, frameRate: { ideal: 30 } },
+      audio: true,
+    });
+  } catch { log("Compartilhamento cancelado"); telaStream = null; return; }
+  const v = telaStream.getVideoTracks()[0];
+  try { v.contentHint = "detail"; } catch {}      // prioriza nitidez (texto legível)
+  v.onended = pararTela;                          // botão "Parar de compartilhar" do Chrome
+  const s = v.getSettings();
+  telaMonitor = s.displaySurface === "monitor";
+  $("btnTela").textContent = "⏹ Parar de mostrar a tela";
+  $("btnTela").className = "ligado";
+  $("n2").className = "num feito";
+  $("telaInfo").className = "info" + (telaMonitor ? " ok" : " warn");
+  $("telaInfo").textContent = `Enviando ${s.width}×${s.height}` +
+    (telaStream.getAudioTracks().length ? " com som. " : ". O som continua no Mac. ") +
+    (telaMonitor ? "" : "Para controlar o Mac, pare e escolha “Tela inteira”.");
+  for (const c of conns) ligarTelaPara(c);
+  log("Tela do Mac indo para o VR");
+  atualizarControle();
+}
+
+function ligarTelaPara(conn) {
+  if (!telaStream || !peer || !conn.autorizado) return;
+  try { chamadas.get(conn.peer)?.close(); } catch {}
+  const call = peer.call(conn.peer, telaStream);
+  chamadas.set(conn.peer, call);
+  call.on("close", () => { if (chamadas.get(conn.peer) === call) chamadas.delete(conn.peer); });
+  call.on("error", e => log("Erro no vídeo: " + e));
+}
+
+function pararTela() {
+  if (!telaStream) return;
+  telaStream.getTracks().forEach(t => t.stop());
+  telaStream = null; telaMonitor = false;
+  for (const c of chamadas.values()) { try { c.close(); } catch {} }
+  chamadas.clear();
+  enviar({ t: "tela_parou" });
+  $("btnTela").textContent = "🎬 Mostrar a tela do Mac no VR";
+  $("btnTela").className = "sec";
+  $("n2").className = "num";
+  $("telaInfo").className = "info";
+  $("telaInfo").textContent = "Escolha “Tela inteira” para poder controlar.";
+  log("Parou de mostrar a tela");
+  atualizarControle();
+}
+$("btnTela").onclick = compartilharTela;
+
+/* ================= Reconhecimento do corpo (MediaPipe Pose) ================= */
+let landmarker, desenho, ultimoTempoVideo = -1, ultimoEnvio = 0, cameraPronta = false;
+let quadros = 0, ultimoFps = performance.now();
+
+async function carregarModelo() {
+  const vision = await FilesetResolver.forVisionTasks(WASM);
+  const opcoes = delegate => ({ baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: "VIDEO", numPoses: 1 });
+  try { landmarker = await PoseLandmarker.createFromOptions(vision, opcoes("GPU")); log("Modelo carregado (GPU)"); }
+  catch { landmarker = await PoseLandmarker.createFromOptions(vision, opcoes("CPU")); log("Modelo carregado (CPU)"); }
+}
+
+async function ligarCamera() {
+  $("btnCam").disabled = true;
+  $("btnCam").textContent = "Carregando…";
+  try {
+    if (!landmarker) await carregarModelo();
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    desenho = new DrawingUtils(ctx);
+    $("dica").style.display = "none";
+    $("btnCam").textContent = "Câmera ligada ✔";
+    $("btnCam").className = "ligado";
+    $("n1").className = "num feito";
+    log("Câmera ligada " + video.videoWidth + "×" + video.videoHeight);
+    manterTelaAcesa();
+    cameraPronta = true;
+    requestAnimationFrame(loop);
+  } catch (e) {
+    $("btnCam").disabled = false;
+    $("btnCam").textContent = "Ligar câmera";
+    log("Não consegui ligar a câmera: " + e.message);
+  }
+}
+$("btnCam").onclick = ligarCamera;
+
+const r3 = v => Math.round(v * 1000) / 1000;
+
+function loop() {
+  if (!document.hidden) processarQuadro();
+  requestAnimationFrame(loop);
+}
+function processarQuadro() {
+  if (!cameraPronta) return;
+  const agora = performance.now();
+  if (video.currentTime === ultimoTempoVideo) return;
+  ultimoTempoVideo = video.currentTime;
+  const res = landmarker.detectForVideo(video, agora);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (res.landmarks.length) {
+    const n = res.landmarks[0];         // coordenadas na imagem (0..1)
+    const w = res.worldLandmarks[0];    // coordenadas em metros, centro no quadril
+    desenho.drawConnectors(n, PoseLandmarker.POSE_CONNECTIONS, { color: "#6aa8ff", lineWidth: 4 });
+    desenho.drawLandmarks(n, { color: "#3ddc97", radius: 3 });
+    atualizarGesto(detectarGesto(n));
+
+    if (agora - ultimoEnvio > 1000 / ENVIOS_POR_SEG) {
+      ultimoEnvio = agora;
+      const p = new Array(33 * 4);
+      for (let i = 0; i < 33; i++) {
+        p[i * 4]     = r3(w[i].x);
+        p[i * 4 + 1] = r3(w[i].y);
+        p[i * 4 + 2] = r3(w[i].z);
+        p[i * 4 + 3] = r3(n[i].visibility ?? 1);
+      }
+      enviar({ t: "pose", p, g: gestoAtual });
+    }
+  } else {
+    atualizarGesto("SEM_CORPO");
+    if (agora - ultimoEnvio > 500) { ultimoEnvio = agora; enviar({ t: "sem_corpo" }); }
+  }
+
+  quadros++;
+  if (agora - ultimoFps > 1000) { $("fps").textContent = quadros; quadros = 0; ultimoFps = agora; }
+}
+
+/* ================= Gestos simples do corpo ================= */
+const NOMES = {
+  DOIS_BRACOS_CIMA:   "🙌 Dois braços para cima",
+  BRACO_ESQUERDO_CIMA:"✋ Braço esquerdo para cima",
+  BRACO_DIREITO_CIMA: "✋ Braço direito para cima",
+  BRACOS_ABERTOS:     "🤸 Braços abertos",
+  INCLINADO_ESQUERDA: "↖️ Inclinado para a esquerda",
+  INCLINADO_DIREITA:  "↗️ Inclinado para a direita",
+  PARADO:             "🧍 Parado",
+  SEM_CORPO:          "— ninguém na câmera —",
+};
+
+// "esquerdo/direito" são do ponto de vista da PESSOA, não da imagem.
+function detectarGesto(l) {
+  const vis = i => (l[i].visibility ?? 1) > 0.5;
+  const nariz = l[0], ombroE = l[11], ombroD = l[12], pulsoE = l[15], pulsoD = l[16];
+  const largOmbro = Math.abs(ombroE.x - ombroD.x) || 0.2;
+
+  const esqCima = vis(15) && vis(11) && pulsoE.y < nariz.y;
+  const dirCima = vis(16) && vis(12) && pulsoD.y < nariz.y;
+  if (esqCima && dirCima) return "DOIS_BRACOS_CIMA";
+  if (esqCima) return "BRACO_ESQUERDO_CIMA";
+  if (dirCima) return "BRACO_DIREITO_CIMA";
+
+  if (vis(15) && vis(16) &&
+      Math.abs(pulsoE.x - pulsoD.x) > largOmbro * 2.6 &&
+      Math.abs(pulsoE.y - ombroE.y) < largOmbro * 0.6 &&
+      Math.abs(pulsoD.y - ombroD.y) < largOmbro * 0.6) return "BRACOS_ABERTOS";
+
+  // Inclinação: ombros x quadril (corpo inteiro) ou cabeça x ombros (sentado na mesa)
+  const meioOmbro = (ombroE.x + ombroD.x) / 2;
+  let d;
+  if (vis(23) && vis(24)) d = (meioOmbro - (l[23].x + l[24].x) / 2) / largOmbro;
+  else d = (nariz.x - meioOmbro) / largOmbro;
+  if (d < -0.35) return "INCLINADO_DIREITA";      // a direita da pessoa fica à esquerda na imagem
+  if (d >  0.35) return "INCLINADO_ESQUERDA";
+  return "PARADO";
+}
+
+// Só troca o gesto depois de alguns quadros seguidos, para não piscar
+function atualizarGesto(g) {
+  if (g === candidato) contagem++; else { candidato = g; contagem = 1; }
+  if (contagem >= 4 && g !== gestoAtual) {
+    gestoAtual = g;
+    $("gesto").textContent = NOMES[g] || g;
+    enviar({ t: "gesto", g });
+  }
+}
+
+/* ================= Manter o Mac acordado + batimento ================= */
+async function manterTelaAcesa() { try { await navigator.wakeLock?.request("screen"); } catch {} }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) manterTelaAcesa(); });
+
+// "Relógio" num Web Worker: o Chrome não freia os timers de um worker quando a
+// página fica em segundo plano (você vai usar outros apps enquanto está no VR).
+const relogio = new Worker(URL.createObjectURL(new Blob([
+  "setInterval(()=>postMessage('batida'),250); setInterval(()=>postMessage('quadro'),40);"
+], { type: "text/javascript" })));
+relogio.onmessage = e => {
+  if (e.data === "batida") enviarTodos({ t: "batida" });      // "estou vivo", 4x por segundo
+  else if (document.hidden) processarQuadro();                // em segundo plano, o worker toca o reconhecimento
+};
+
+desenharPendentes();
+atualizarControle();
+consultarServidor();
+setInterval(consultarServidor, 4000);
+iniciarPeer();
+</script>
+</body>
+</html>
