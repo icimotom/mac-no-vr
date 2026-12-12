@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>VR Yudi · Celular</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#000; font-family:-apple-system,system-ui,sans-serif; color:#e8ecff; touch-action:none; -webkit-user-select:none; user-select:none; }
+  canvas { display:block; }
+  #painel { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(92vw,430px); max-height:94vh; overflow:auto;
+            background:rgba(10,16,40,.94); border:1px solid #2a3570; border-radius:18px; padding:18px; z-index:10; }
+  #painel h1 { font-size:18px; margin:0; display:flex; align-items:center; gap:8px; }
+  .versao { font-size:11px; font-weight:500; color:#8a94c4; border:1px solid #2a3570; border-radius:99px; padding:2px 8px; }
+  #painel.escondido { display:none; }
+  .linha { display:flex; gap:8px; margin:10px 0; }
+  input { flex:1; min-width:0; font-size:26px; letter-spacing:.2em; text-align:center; padding:10px; border-radius:10px; border:1px solid #2a3570; background:#060b20; color:#fff; -webkit-user-select:text; user-select:text; }
+  button { padding:12px 14px; font-size:16px; font-weight:700; border:0; border-radius:10px; background:#6aa8ff; color:#04102a; }
+  button.sec { background:#26305e; color:#e8ecff; width:100%; margin-top:8px; }
+  #status { font-size:14px; color:#8a94c4; min-height:20px; }
+  #status.ok { color:#3ddc97; } #status.warn { color:#ffb547; }
+  .mini { font-size:12px; color:#8a94c4; margin-top:10px; line-height:1.45; }
+</style>
+</head>
+<body>
+<div id="painel">
+  <h1>📱 VR Yudi <span class="versao" id="versao"></span></h1>
+  <div class="mini">Digite o código que aparece na tela do Mac.</div>
+  <div class="linha">
+    <input id="codigo" inputmode="numeric" maxlength="4" placeholder="0000">
+    <button id="btnConectar">Conectar</button>
+  </div>
+  <div id="status">Desconectado</div>
+  <div class="mini">Latência: <span id="lat">—</span> · Mac: <span id="macTxt">—</span></div>
+  <button class="sec" id="btnVR">🥽 Entrar no VR (tela dividida)</button>
+  <button class="sec" id="btnNormal">👀 Ver sem óculos</button>
+  <div class="mini">
+    No VR: <b>olhe fixo</b> num botão por 1 s para apertar.<br>
+    Toque rápido na tela = clique do mouse (ou recentralizar, se o mouse estiver desligado).<br>
+    Toque longo = voltar a este painel.
+  </div>
+</div>
+
+<!-- vídeo da tela do Mac (invisível; é desenhado dentro da cena 3D) -->
+<video id="telaVideo" playsinline autoplay muted
+  style="position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none"></video>
+
+<script type="module">
+import * as THREE from "three";
+import { StereoEffect } from "three/addons/effects/StereoEffect.js";
+
+const VERSAO = "3.2";
+const PREFIXO = "vryudi-";
+const SEM_NOTICIA_MS = 1000;     // 1 s sem nada do Mac → reconecta
+const FONTE = "-apple-system, 'Helvetica Neue', 'Apple Color Emoji', sans-serif";
+const $ = id => document.getElementById(id);
+$("versao").textContent = "v" + VERSAO;
+
+/* ================= Estado (tudo declarado no topo) ================= */
+// conexão
+let peer = null, conn = null, timerPing = null, timerReconexao = null, timerTentativa = null;
+let querConectado = false, ultimaBatida = 0, tentativas = 0, recomecos = 0, chamadaAtual = null;
+let autorizado = null;                              // null = ainda não sei · false = esperando · true = ok
+const estadoMac = { tela: false, controle: false, motivo: "" };
+// corpo
+let gesto = "SEM_CORPO", brilho = 0, ultimaPose = 0, mostrarCorpo = true;
+// cinema
+let telaTex = null, telaAtiva = false, precisaSom = false, larguraTela = 3.6, modoCinema = false;
+// mouse e olhar
+let mouseOn = false, cliqueOlhar = true, tecladoAberto = false, maiuscula = false;
+let naTela = false, px = 0.5, py = 0.5, seqMouse = 0, ultimoMove = 0, ultPx = -1, ultPy = -1;
+let ancX = 0, ancY = 0, tempoParado = 0, armado = false, pulso = 0;
+let olhando = null, tempoOlhar = 0;
+// ditado (o microfone é o do Mac)
+let ditando = false, parcialDitado = "";
+// avisos e VR
+let aviso = null, chavePlaca = "\u0000", modoVR = false, actx = null;
+let ori = null, offsetAlfa = 0, toqueInicio = 0;
+
+function idAparelho() {
+  const novo = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
+  try {
+    let i = localStorage.getItem("vryudi_aparelho");
+    if (!i || !/^[0-9a-f]{32}$/.test(i)) { i = novo(); localStorage.setItem("vryudi_aparelho", i); }
+    return i;
+  } catch { return novo(); }
+}
+const ID_APARELHO = idAparelho();
+
+/* ================= Cena 3D ================= */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const estereo = new StereoEffect(renderer);
+estereo.setEyeSeparation(0.064);
+estereo.setSize(innerWidth, innerHeight);
+
+const cena = new THREE.Scene();
+cena.background = new THREE.Color(0x050816);
+cena.fog = new THREE.Fog(0x050816, 6, 30);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 100);
+camera.position.set(0, 1.6, 0);
+cena.add(camera);                                   // para a mira e os avisos (filhos da câmera) aparecerem
+
+cena.add(new THREE.HemisphereLight(0x9fb8ff, 0x101020, 1.2));
+const sol = new THREE.DirectionalLight(0xffffff, 1.2); sol.position.set(2, 4, 2); cena.add(sol);
+const chao = new THREE.GridHelper(20, 40, 0x3a4a90, 0x1a2250); cena.add(chao);
+
+const estrelasGeo = new THREE.BufferGeometry();
+{
+  const pos = new Float32Array(1500 * 3);
+  for (let i = 0; i < 1500; i++) {
+    const v = new THREE.Vector3().randomDirection().multiplyScalar(25 + Math.random() * 10);
+    v.y = Math.abs(v.y) + 2;
+    pos.set([v.x, v.y, v.z], i * 3);
+  }
+  estrelasGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+}
+const estrelasMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, fog: false });
+const estrelas = new THREE.Points(estrelasGeo, estrelasMat);
+cena.add(estrelas);
+
+/* ================= Avatar (esqueleto vindo do Mac) ================= */
+// Índices do MediaPipe Pose. 33 = ponto virtual no meio dos ombros (pescoço)
+const OSSOS = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
+               [23,25],[25,27],[24,26],[26,28],[0,33]];
+const JUNTAS = [0,11,12,13,14,15,16,23,24,25,26,27,28];
+
+const avatar = new THREE.Group();
+avatar.position.set(0, 0, -2.5);
+cena.add(avatar);
+
+const corpoMat = new THREE.MeshStandardMaterial({ color: 0x6aa8ff, emissive: 0x0a1a40 });
+const maoMat   = new THREE.MeshStandardMaterial({ color: 0x3ddc97, emissive: 0x0a3020 });
+const ossoGeo  = new THREE.CylinderGeometry(0.035, 0.035, 1, 10);
+const ossos = OSSOS.map(() => { const m = new THREE.Mesh(ossoGeo, corpoMat); avatar.add(m); return m; });
+const juntas = {};
+for (const i of JUNTAS) {
+  const r = i === 0 ? 0.12 : (i === 15 || i === 16) ? 0.06 : 0.045;
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), (i === 15 || i === 16) ? maoMat : corpoMat);
+  avatar.add(m); juntas[i] = m;
+}
+const alvoP = Array.from({ length: 34 }, () => new THREE.Vector3());
+const atualP = Array.from({ length: 34 }, () => new THREE.Vector3());
+const visivel = new Float32Array(34);
+
+// MediaPipe: metros, centro no quadril, y para baixo → cena, espelhado
+function receberPose(p) {
+  if (!Array.isArray(p) || p.length < 132) return;
+  for (let i = 0; i < 33; i++) {
+    alvoP[i].set(-p[i*4], 0.95 - p[i*4+1], -p[i*4+2]);
+    visivel[i] = p[i*4+3];
+  }
+  alvoP[33].copy(alvoP[11]).add(alvoP[12]).multiplyScalar(0.5);
+  visivel[33] = Math.min(visivel[11], visivel[12]);
+  ultimaPose = performance.now();
+}
+
+const CIMA = new THREE.Vector3(0, 1, 0), dirTmp = new THREE.Vector3();
+function atualizarAvatar() {
+  const temPose = performance.now() - ultimaPose < 1000;
+  avatar.visible = temPose && mostrarCorpo;
+  if (!avatar.visible) return;
+  for (let i = 0; i < 34; i++) atualP[i].lerp(alvoP[i], 0.5);
+  for (const i of JUNTAS) { juntas[i].position.copy(atualP[i]); juntas[i].visible = visivel[i] > 0.4; }
+  OSSOS.forEach(([a, b], k) => {
+    const o = ossos[k];
+    o.visible = visivel[a] > 0.4 && visivel[b] > 0.4;
+    if (!o.visible) return;
+    dirTmp.subVectors(atualP[b], atualP[a]);
+    const comp = dirTmp.length();
+    if (comp < 1e-4) { o.visible = false; return; }
+    o.position.copy(atualP[a]).addScaledVector(dirTmp, 0.5);
+    o.quaternion.setFromUnitVectors(CIMA, dirTmp.normalize());
+    o.scale.set(1, comp, 1);
+  });
+}
+
+const esfera = new THREE.Mesh(new THREE.SphereGeometry(0.2, 24, 16),
+  new THREE.MeshStandardMaterial({ color: 0xffb547, emissive: 0x5a3000 }));
+esfera.position.set(0, 0.25, -1.5); cena.add(esfera);
+
+const NOMES = {
+  DOIS_BRACOS_CIMA: "🙌 Dois braços pra cima", BRACO_ESQUERDO_CIMA: "✋ Braço esquerdo",
+  BRACO_DIREITO_CIMA: "✋ Braço direito", BRACOS_ABERTOS: "🤸 Braços abertos",
+  INCLINADO_ESQUERDA: "↖️ Inclinado à esquerda", INCLINADO_DIREITA: "↗️ Inclinado à direita",
+  PARADO: "🧍 Parado", SEM_CORPO: "Ninguém na câmera do Mac",
+};
+function receberGesto(g) {
+  if (typeof g !== "string" || g === gesto) return;
+  gesto = g;
+  if (g === "DOIS_BRACOS_CIMA") brilho = 1;
+  corpoMat.color.set(g === "BRACOS_ABERTOS" ? 0xff6ad5 : 0x6aa8ff);
+  // erguer o braço direito = clique do mouse (quando o mouse está ligado)
+  if (g === "BRACO_DIREITO_CIMA" && mouseOn && naTela && estadoMac.controle) clicar();
+}
+
+/* ================= Placa de avisos (no mundo e presa à visão) ================= */
+function caixa(g, x, y, w, h, r) {
+  g.beginPath();
+  if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h);
+}
+const placaCanvas = document.createElement("canvas"); placaCanvas.width = 1024; placaCanvas.height = 256;
+const placaTex = new THREE.CanvasTexture(placaCanvas); placaTex.colorSpace = THREE.SRGBColorSpace;
+const placaMundo = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.6),
+  new THREE.MeshBasicMaterial({ map: placaTex, transparent: true, fog: false }));
+placaMundo.position.set(0, 2.6, -2.5); cena.add(placaMundo);
+const placaHUD = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.11),
+  new THREE.MeshBasicMaterial({ map: placaTex, transparent: true, depthTest: false, fog: false }));
+placaHUD.position.set(0, 0.27, -0.8);     // no alto da visão, sem tapar a tela placaHUD.renderOrder = 998; placaHUD.visible = false; camera.add(placaHUD);
+
+function escreverPlaca(l1, l2 = "") {
+  const c = placaCanvas.getContext("2d");
+  c.clearRect(0, 0, 1024, 256);
+  c.fillStyle = "rgba(10,16,40,0.9)"; caixa(c, 0, 0, 1024, 256, 40); c.fill();
+  c.textAlign = "center"; c.textBaseline = "alphabetic";
+  c.fillStyle = "#ffffff"; c.font = "bold 68px " + FONTE; c.fillText(l1, 512, 118, 980);
+  c.fillStyle = "#aab4e6"; c.font = "42px " + FONTE; c.fillText(l2, 512, 198, 980);
+  placaTex.needsUpdate = true;
+}
+function avisar(l1, l2 = "", ms = 3500) { aviso = { l1, l2, ate: performance.now() + ms }; }
+
+function diagnostico() {
+  if (!querConectado) return null;
+  if (!conn || !conn.open) return ["📡 Conexão perdida", "reconectando sozinho…"];
+  if (performance.now() - ultimaBatida > SEM_NOTICIA_MS) return ["⏸️ O Mac parou de responder", "o Mac dormiu ou a página fechou?"];
+  return null;
+}
+function textoPlaca() {
+  if (aviso && performance.now() < aviso.ate) return [aviso.l1, aviso.l2];
+  const d = diagnostico(); if (d) return d;
+  if (ditando) return ["🎤 Ouvindo…", parcialDitado || "fale agora · olhe o 🎤 de novo para parar"];
+  if (conn && conn.open && autorizado === false) return ["🔐 Autorize este celular", "clique em “Autorizar” na tela do Mac"];
+  if (!querConectado) return ["Aguardando o Mac…", "digite o código e conecte"];
+  if (telaAtiva) return null;                       // no cinema, sem placa (só avisos)
+  return [NOMES[gesto] || gesto, "corpo visto pela câmera do Mac"];
+}
+function atualizarPlaca() {
+  const t = textoPlaca();
+  const chave = t ? t[0] + "|" + t[1] : "";
+  if (chave !== chavePlaca) { chavePlaca = chave; if (t) escreverPlaca(t[0], t[1]); }
+  placaMundo.visible = !!t && !telaAtiva;
+  placaHUD.visible = !!t && telaAtiva;
+}
+
+/* ================= Cinema: a tela do Mac ================= */
+const telaVideo = $("telaVideo");
+const cinema = new THREE.Group();
+cinema.position.set(0, 1.6, -3.5);
+cinema.visible = false;
+cena.add(cinema);
+const telaMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, fog: false });
+const tela = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), telaMat);
+cinema.add(tela);
+// moldura discreta atrás da tela
+const moldura = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x1b2450, fog: false }));
+moldura.position.z = -0.01; cinema.add(moldura);
+// ponteiro local: mostra na hora onde o clique vai cair (o cursor real chega com um pequeno atraso)
+const ponteiro = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.028, 32),
+  new THREE.MeshBasicMaterial({ color: 0x3ddc97, depthTest: false, transparent: true, opacity: 0.95, fog: false }));
+ponteiro.renderOrder = 997; ponteiro.visible = false; cinema.add(ponteiro);
+
+function aspectoTela() {
+  return telaVideo.videoWidth && telaVideo.videoHeight ? telaVideo.videoWidth / telaVideo.videoHeight : 16 / 10;
+}
+function ajustarTela() {
+  const alt = larguraTela / aspectoTela();
+  tela.scale.set(larguraTela, alt, 1);
+  moldura.scale.set(larguraTela + 0.06, alt + 0.06, 1);
+  cinema.position.y = 0.8 + alt / 2;      // a base da tela fica sempre logo acima da barra de botões
+}
+telaVideo.addEventListener("loadedmetadata", ajustarTela);
+telaVideo.addEventListener("resize", ajustarTela);
+
+function mostrarTela(stream) {
+  telaVideo.srcObject = stream;
+  telaVideo.muted = false;   // tenta com som; se o iPhone bloquear, toca mudo e o próximo toque libera
+  telaVideo.play().catch(() => { telaVideo.muted = true; precisaSom = true; telaVideo.play().catch(() => {}); });
+  if (!telaTex) {
+    telaTex = new THREE.VideoTexture(telaVideo);
+    telaTex.colorSpace = THREE.SRGBColorSpace;
+    telaTex.minFilter = THREE.LinearFilter;
+    telaTex.generateMipmaps = false;
+    telaMat.map = telaTex; telaMat.needsUpdate = true;
+  }
+  telaAtiva = true; cinema.visible = true; atualizarUI();
+  ajustarTela(); posicionarCena();
+  avisar("🎬 Tela do Mac conectada", "olhe para baixo para ver os botões", 4000);
+}
+function esconderTela() {
+  if (!telaAtiva) return;
+  telaAtiva = false; cinema.visible = false; tecladoAberto = false; naTela = false;
+  atualizarUI();
+  telaVideo.srcObject = null;
+  if (modoCinema) alternarCinema();
+  posicionarCena();
+}
+function posicionarCena() {
+  if (telaAtiva) { avatar.position.set(-2.4, 0, -2.0); avatar.rotation.y = Math.PI / 3.5; }
+  else { avatar.position.set(0, 0, -2.5); avatar.rotation.y = 0; }
+}
+function alternarCinema() {
+  modoCinema = !modoCinema;
+  cena.background.set(modoCinema ? 0x000000 : 0x050816);
+  chao.visible = estrelas.visible = !modoCinema;
+}
+
+/* ================= Botões acionados pelo olhar ================= */
+function criarBotao(grupo, o) {
+  const larg = o.larg ?? 0.2, alt = o.alt ?? 0.2;
+  const c = document.createElement("canvas");
+  c.height = 192; c.width = Math.round(192 * larg / alt);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(larg, alt),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, fog: false }));
+  m.position.set(o.x, o.y, 0);
+  const u = m.userData;
+  Object.assign(u, { icone: o.icone, rotulo: o.rotulo || "", acao: o.acao, repetir: !!o.repetir,
+                     tempo: o.tempo ?? 0.9, estado: o.estado || null, ativo: false });
+  u.desenhar = () => {
+    const g = c.getContext("2d"), W = c.width, H = c.height;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = u.ativo ? "rgba(16,92,66,0.97)" : "rgba(14,22,54,0.95)";
+    caixa(g, 4, 4, W - 8, H - 8, 30); g.fill();
+    g.lineWidth = 6; g.strokeStyle = u.ativo ? "#3ddc97" : "#4a5cab"; g.stroke();
+    g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = "#ffffff";
+    if (u.rotulo) {
+      g.font = "82px " + FONTE; g.fillText(u.icone, W / 2, 80);
+      g.font = "600 27px " + FONTE; g.fillStyle = u.ativo ? "#d6ffef" : "#c2ccff"; g.fillText(u.rotulo, W / 2, 158, W - 16);
+    } else {
+      g.font = "bold 92px " + FONTE; g.fillText(u.icone, W / 2, H / 2 + 6, W - 20);
+    }
+    tex.needsUpdate = true;
+  };
+  u.desenhar();
+  grupo.add(m);
+  return m;
+}
+
+function precisaControle() {
+  if (estadoMac.controle) return true;
+  avisar("🖱 Controle indisponível", estadoMac.motivo || "ligue “Permitir controle” no Mac", 4500);
+  return false;
+}
+function comando(obj) {
+  if (!conn || !conn.open || !estadoMac.controle) return false;
+  try { conn.send(Object.assign({ t: "c" }, obj)); return true; } catch { return false; }
+}
+
+// Barra em duas fileiras, logo abaixo da tela
+const barra = new THREE.Group();
+barra.position.set(0, 0.86, -1.8);
+barra.lookAt(0, 1.6, 0);
+barra.visible = false;
+cena.add(barra);
+const botoesBarra = [];
+function botao(col, fileira, o) {
+  o.x = (col - 3) * 0.23; o.y = fileira === 0 ? 0.115 : -0.115;
+  const b = criarBotao(barra, o); botoesBarra.push(b); return b;
+}
+// fileira de cima: controle do Mac
+botao(0, 0, { icone: "🖱", rotulo: "Mouse", estado: () => mouseOn && estadoMac.controle,
+  acao: () => { if (mouseOn) { mouseOn = false; } else if (precisaControle()) { mouseOn = true; avisar("🖱 Mouse ligado", cliqueOlhar ? "pare o olhar 1 s para clicar" : "toque na tela para clicar", 3000); } } });
+botao(1, 0, { icone: "👁", rotulo: "Auto-clique", estado: () => cliqueOlhar,
+  acao: () => { cliqueOlhar = !cliqueOlhar; avisar(cliqueOlhar ? "👁 Auto-clique ligado" : "👁 Auto-clique desligado", cliqueOlhar ? "parar o olhar 1 s = clique" : "clique com toque na tela ou braço direito", 3500); } });
+botao(2, 0, { icone: "⌨️", rotulo: "Teclado", estado: () => tecladoAberto,
+  acao: () => { if (tecladoAberto || precisaControle()) { tecladoAberto = !tecladoAberto; atualizarUI(); } } });
+botao(3, 0, { icone: "⬆️", rotulo: "Subir", repetir: true, acao: () => { if (precisaControle()) comando({ a: "rolar", d: 1 }); } });
+botao(4, 0, { icone: "⬇️", rotulo: "Descer", repetir: true, acao: () => { if (precisaControle()) comando({ a: "rolar", d: -1 }); } });
+botao(5, 0, { icone: "⬅️", rotulo: "Voltar", acao: () => { if (precisaControle()) comando({ a: "tecla", k: "voltar" }); } });
+botao(6, 0, { icone: "⏯", rotulo: "Play/Pausa", acao: () => { if (precisaControle()) comando({ a: "tecla", k: "espaco" }); } });
+// fileira de baixo: som e visual
+botao(0, 1, { icone: "🔉", rotulo: "Vol −", repetir: true, acao: () => { if (precisaControle()) comando({ a: "vol", d: -1 }); } });
+botao(1, 1, { icone: "🔊", rotulo: "Vol +", repetir: true, acao: () => { if (precisaControle()) comando({ a: "vol", d: 1 }); } });
+botao(2, 1, { icone: "➖", rotulo: "Tela menor", repetir: true, acao: () => { larguraTela = Math.max(1, larguraTela / 1.12); ajustarTela(); } });
+botao(3, 1, { icone: "➕", rotulo: "Tela maior", repetir: true, acao: () => { larguraTela = Math.min(14, larguraTela * 1.12); ajustarTela(); } });
+botao(4, 1, { icone: "🎬", rotulo: "Cinema", estado: () => modoCinema, acao: alternarCinema });
+botao(5, 1, { icone: "🧍", rotulo: "Boneco", estado: () => mostrarCorpo, acao: () => { mostrarCorpo = !mostrarCorpo; } });
+botao(6, 1, { icone: "🎯", rotulo: "Centralizar", acao: () => recentralizar() });
+
+/* ================= Teclado virtual ================= */
+// Fica ABAIXO da tela, no lugar da barra de botões (a barra some enquanto o teclado está aberto),
+// para a tela do Mac continuar inteira à vista enquanto você digita.
+const teclado = new THREE.Group();
+teclado.position.set(0, 0.776, -1.767);
+teclado.lookAt(0, 1.6, 0);
+teclado.visible = false;
+cena.add(teclado);
+const teclas = [], teclasLetra = [];
+function atualizarUI() {
+  barra.visible = telaAtiva && !tecladoAberto;
+  teclado.visible = telaAtiva && tecladoAberto;
+}
+{
+  const P = 0.13, T = 0.12;                         // passo e tamanho da tecla (metros)
+  const yFileira = r => (2.5 - r) * P;
+  const digitar = s => comando({ a: "texto", s });
+  // larguras em "teclas"; cada fileira soma 10
+  function fileiraEspecial(r, lista) {
+    let x = -5 * P;
+    for (const e of lista) {
+      const k = criarBotao(teclado, { icone: e.icone, x: x + e.w * P / 2, y: yFileira(r), larg: e.w * P - (P - T), alt: T,
+        tempo: e.tempo ?? 0.55, repetir: e.repetir, estado: e.estado, acao: e.acao });
+      teclas.push(k); x += e.w * P;
+    }
+  }
+  // fileira de cima: fechar, microfone e símbolos
+  fileiraEspecial(0, [
+    { icone: "✕ fechar", w: 2, tempo: 0.8, acao: () => { tecladoAberto = false; atualizarUI(); } },
+    { icone: "🎤 ditar", w: 3, tempo: 0.8, estado: () => ditando,
+      acao: () => { if (precisaControle()) comando({ a: "ditar", on: !ditando }); } },
+    { icone: "@", w: 1, acao: () => digitar("@") },
+    { icone: "/", w: 1, acao: () => digitar("/") },
+    { icone: "-", w: 1, acao: () => digitar("-") },
+    { icone: "_", w: 1, acao: () => digitar("_") },
+    { icone: ":", w: 1, acao: () => digitar(":") },
+  ]);
+  ["1234567890", "qwertyuiop", "asdfghjklç", "zxcvbnm,.?"].forEach((linha, n) => {
+    [...linha].forEach((ch, i) => {
+      const letra = /\p{L}/u.test(ch);
+      const k = criarBotao(teclado, { icone: ch, x: (i - 4.5) * P, y: yFileira(n + 1), larg: T, alt: T, tempo: 0.55,
+        acao: m => {
+          digitar(letra && maiuscula ? m.userData.base.toUpperCase() : m.userData.base);
+          if (maiuscula) alternarMaiuscula();
+        } });
+      k.userData.base = ch;
+      teclas.push(k); if (letra) teclasLetra.push(k);
+    });
+  });
+  fileiraEspecial(5, [
+    { icone: "⇧", w: 1.5, estado: () => maiuscula, acao: () => alternarMaiuscula() },
+    { icone: "espaço", w: 5, acao: () => comando({ a: "tecla", k: "espaco" }) },
+    { icone: "⌫", w: 1.5, repetir: true, acao: () => comando({ a: "tecla", k: "apagar" }) },
+    { icone: "⏎", w: 2, acao: () => comando({ a: "tecla", k: "enter" }) },
+  ]);
+}
+function alternarMaiuscula() {
+  maiuscula = !maiuscula;
+  for (const k of teclasLetra) {
+    k.userData.icone = maiuscula ? k.userData.base.toUpperCase() : k.userData.base;
+    k.userData.desenhar();
+  }
+}
+function sincronizarBotoes() {
+  for (const b of botoesBarra.concat(teclas)) {
+    const u = b.userData;
+    if (!u.estado) continue;
+    const s = !!u.estado();
+    if (s !== u.ativo) { u.ativo = s; u.desenhar(); }
+  }
+}
+
+/* ================= Mira, olhar e mouse ================= */
+const mira = new THREE.Mesh(new THREE.RingGeometry(0.008, 0.013, 24),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.85, fog: false }));
+mira.position.z = -0.6; mira.renderOrder = 999; mira.visible = false; camera.add(mira);
+const carga = new THREE.Mesh(new THREE.CircleGeometry(0.008, 24),
+  new THREE.MeshBasicMaterial({ color: 0x3ddc97, depthTest: false, transparent: true, fog: false }));
+carga.position.z = -0.6; carga.renderOrder = 1000; carga.scale.setScalar(0.001); camera.add(carga);
+
+function bip(freq = 880, dur = 0.045) {
+  if (!actx) return;
+  try {
+    const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.07, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur);
+  } catch {}
+}
+
+function clicar() {
+  if (!comando({ a: "clique", x: px, y: py })) return;
+  pulso = 1; bip(1250);
+}
+
+const raio = new THREE.Raycaster(), CENTRO = new THREE.Vector2(0, 0);
+const TEMPO_REPETIR = 0.35, TEMPO_CLIQUE = 1.0, RAIO_PARADO = 0.018;
+const zerar = () => carga.scale.setScalar(0.001);
+
+function atualizarOlhar(dt) {
+  mira.visible = telaAtiva;
+  if (!telaAtiva) { soltarAlvo(); naTela = false; ponteiro.visible = false; zerar(); return; }
+  camera.updateMatrixWorld();
+  raio.setFromCamera(CENTRO, camera);
+
+  // 1) botões e teclas têm prioridade
+  const lista = tecladoAberto ? teclas : botoesBarra;
+  const hit = raio.intersectObjects(lista, false)[0];
+  const alvo = hit ? hit.object : null;
+  if (alvo !== olhando) { soltarAlvo(); olhando = alvo; tempoOlhar = 0; if (alvo) alvo.scale.setScalar(1.12); }
+  if (olhando) {
+    naTela = false; ponteiro.visible = false;
+    const u = olhando.userData;
+    tempoOlhar += dt;
+    carga.scale.setScalar(Math.max(0.001, Math.min(1, tempoOlhar / u.tempo)));
+    if (tempoOlhar >= u.tempo) {
+      u.acao(olhando); bip(880);
+      tempoOlhar = u.repetir ? u.tempo - TEMPO_REPETIR : -1e9;      // -1e9 = só de novo depois de desviar o olhar
+    }
+    return;
+  }
+
+  // 2) mouse: onde a mira encosta na tela do Mac
+  const h = mouseOn && estadoMac.controle ? raio.intersectObject(tela, false)[0] : null;
+  if (!h || !h.uv) { naTela = false; ponteiro.visible = false; zerar(); return; }
+  const ux = h.uv.x, uy = 1 - h.uv.y;
+  if (!naTela) { naTela = true; px = ux; py = uy; ancX = px; ancY = py; tempoParado = 0; armado = true; }
+  // suaviza: movimentos pequenos (tremida da cabeça) são amortecidos, grandes passam rápido
+  const d = Math.hypot(ux - px, uy - py);
+  const k = Math.min(0.6, Math.max(0.08, d * 10));
+  px += (ux - px) * k; py += (uy - py) * k;
+
+  pulso *= 0.86;
+  ponteiro.visible = true;
+  ponteiro.position.set((px - 0.5) * tela.scale.x, (0.5 - py) * tela.scale.y, 0.01);
+  ponteiro.scale.setScalar((larguraTela / 3.6) * (1 + pulso * 1.6));
+
+  const agora = performance.now();
+  if (agora - ultimoMove > 33 && (Math.abs(px - ultPx) > 0.0004 || Math.abs(py - ultPy) > 0.0004)) {
+    ultimoMove = agora; ultPx = px; ultPy = py;
+    comando({ a: "m", x: +px.toFixed(4), y: +py.toFixed(4), n: ++seqMouse });
+  }
+
+  // clique por olhar parado
+  if (!cliqueOlhar) { zerar(); return; }
+  const dist = Math.hypot(px - ancX, (py - ancY) / aspectoTela());
+  if (dist > RAIO_PARADO) { ancX = px; ancY = py; tempoParado = 0; armado = true; zerar(); return; }
+  if (!armado) { zerar(); return; }
+  tempoParado += dt;
+  carga.scale.setScalar(Math.max(0.001, Math.min(1, (tempoParado - 0.25) / (TEMPO_CLIQUE - 0.25))));
+  if (tempoParado >= TEMPO_CLIQUE) { clicar(); armado = false; zerar(); }
+}
+function soltarAlvo() { if (olhando) olhando.scale.setScalar(1); olhando = null; }
+
+/* ================= Movimento da cabeça (giroscópio) ================= */
+const euler = new THREE.Euler(), q0 = new THREE.Quaternion();
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const EIXO_Z = new THREE.Vector3(0, 0, 1);
+addEventListener("deviceorientation", e => { if (e.alpha !== null) ori = e; });
+
+function aplicarOrientacao() {
+  if (!ori) return;
+  const rad = THREE.MathUtils.degToRad;
+  const anguloTela = rad((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0);
+  euler.set(rad(ori.beta), rad(ori.alpha - offsetAlfa), -rad(ori.gamma), "YXZ");
+  camera.quaternion.setFromEuler(euler);
+  camera.quaternion.multiply(q1);
+  camera.quaternion.multiply(q0.setFromAxisAngle(EIXO_Z, -anguloTela));
+}
+function recentralizar() {
+  if (!ori) return;
+  // gira o mundo para que "frente" seja para onde você está olhando agora
+  const antes = offsetAlfa; offsetAlfa = 0; aplicarOrientacao();
+  const frente = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  offsetAlfa = antes;
+  offsetAlfa = THREE.MathUtils.radToDeg(Math.atan2(-frente.x, -frente.z));
+}
+async function pedirGiroscopio() {
+  if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission) {
+    try { await DeviceOrientationEvent.requestPermission(); } catch {}
+  }
+}
+
+/* ================= Entrar / sair do VR, toques ================= */
+async function manterTelaAcesa() { try { await navigator.wakeLock?.request("screen"); } catch {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") manterTelaAcesa(); });
+
+async function entrar(vr) {
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {}
+  await pedirGiroscopio(); manterTelaAcesa();
+  modoVR = vr; $("painel").classList.add("escondido");
+  setTimeout(recentralizar, 500);
+}
+$("btnVR").onclick = () => entrar(true);
+$("btnNormal").onclick = () => entrar(false);
+
+renderer.domElement.addEventListener("pointerdown", () => { toqueInicio = performance.now(); });
+renderer.domElement.addEventListener("pointerup", () => {
+  const dur = performance.now() - toqueInicio;
+  if (precisaSom && telaVideo.srcObject) {        // o toque libera o som do vídeo no iPhone
+    telaVideo.muted = false;
+    telaVideo.play().then(() => { precisaSom = false; }).catch(() => { telaVideo.muted = true; });
+  }
+  if (dur > 700) { modoVR = false; $("painel").classList.remove("escondido"); }
+  else if (mouseOn && naTela && estadoMac.controle) clicar();     // botão do óculos = clique
+  else recentralizar();
+});
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); estereo.setSize(innerWidth, innerHeight);
+});
+
+/* ================= Conexão com o Mac (PeerJS / WebRTC) ================= */
+function status(msg, tipo = "") { $("status").textContent = msg; $("status").className = tipo; }
+
+function agendarReconexao() {
+  if (!querConectado || timerReconexao) return;
+  const espera = Math.min(200 * 2 ** tentativas, 3000);     // quase na hora; depois vai espaçando até 3 s
+  tentativas++;
+  timerReconexao = setTimeout(() => { timerReconexao = null; conectar(); }, espera);
+}
+
+// Se uma tentativa travar, joga tudo fora e recomeça do zero depois de 8 s
+function vigiarTentativa() {
+  clearTimeout(timerTentativa);
+  timerTentativa = setTimeout(() => {
+    if (conn && conn.open) return;
+    recomecos++;
+    status(`Travou (tentativa ${recomecos}). Recomeçando do zero…`, "warn");
+    try { peer && peer.destroy(); } catch {}
+    peer = null; conn = null;
+    conectar();
+  }, 8000);
+}
+
+function conectar() {
+  const codigo = $("codigo").value.trim();
+  if (!/^\d{4}$/.test(codigo)) { status("O código tem 4 números.", "warn"); return; }
+  try { localStorage.setItem("vryudi_codigo", codigo); } catch {}
+  vigiarTentativa();
+  if (peer && !peer.destroyed && peer.disconnected) { try { peer.reconnect(); } catch {} }
+  if (!peer || peer.destroyed) {
+    status("1/2 · Falando com o servidor de pareamento…", "warn");
+    peer = new Peer();
+    peer.on("error", e => {
+      if (e.type === "peer-unavailable") status(`Código ${$("codigo").value} não encontrado. Confira o número no Mac.`, "warn");
+      else if (e.type === "network" || e.type === "server-error" || e.type === "socket-error")
+        status("Servidor de pareamento fora do ar. Tentando de novo…", "warn");
+      else status("Erro: " + e.type, "warn");
+      agendarReconexao();
+    });
+    peer.on("disconnected", () => { try { peer.reconnect(); } catch {} });
+    // o Mac "liga" para o celular quando começa a mostrar a tela
+    peer.on("call", call => {
+      chamadaAtual = call;
+      call.answer();
+      call.on("stream", s => { if (call === chamadaAtual) mostrarTela(s); });
+      call.on("close", () => { if (call === chamadaAtual) esconderTela(); });
+    });
+  }
+  if (peer.open) abrir(codigo); else peer.once("open", () => abrir(codigo));
+}
+
+function abrir(codigo) {
+  status(`2/2 · Procurando o Mac (código ${codigo})…`, "warn");
+  if (conn) { try { conn.close(); } catch {} }
+  const c = peer.connect(PREFIXO + codigo, { reliable: false, serialization: "json" });
+  conn = c;
+  c.on("open", () => {
+    if (c !== conn) return;
+    querConectado = true; tentativas = 0; recomecos = 0; autorizado = null;
+    clearTimeout(timerTentativa);
+    ultimaBatida = performance.now();
+    status("Conectado ao Mac ✔", "ok");
+    c.send({ t: "oi", de: /iPhone/.test(navigator.userAgent) ? "iPhone" : /iPad/.test(navigator.userAgent) ? "iPad" : "celular",
+             id: ID_APARELHO, v: VERSAO });
+    clearInterval(timerPing);
+    let n = 0;
+    timerPing = setInterval(() => {
+      if (c.open && n++ % 4 === 0) c.send({ t: "ping", ts: performance.now() });   // latência 1x/s
+      if (performance.now() - ultimaBatida > SEM_NOTICIA_MS) {                      // conexão "morta calada"
+        clearInterval(timerPing);
+        try { c.close(); } catch {}
+        agendarReconexao();
+      }
+    }, 250);
+  });
+  c.on("data", d => {
+    if (c !== conn || !d || typeof d !== "object") return;
+    ultimaBatida = performance.now();
+    switch (d.t) {
+      case "pose": receberPose(d.p); if (d.g) receberGesto(d.g); break;
+      case "gesto": receberGesto(d.g); break;
+      case "sem_corpo": receberGesto("SEM_CORPO"); break;
+      case "tela_parou": esconderTela(); break;
+      case "pong": if (typeof d.ts === "number") $("lat").textContent = Math.round(performance.now() - d.ts) + " ms"; break;
+      case "oi":
+        $("macTxt").textContent = "v" + (d.v || "antiga");
+        if (d.v !== VERSAO) avisar("⚠️ Versões diferentes", "atualize o celular.html e recarregue o Mac", 8000);
+        break;
+      case "auth":
+        autorizado = !!d.ok;
+        status(autorizado ? "Conectado e autorizado ✔" : "Conectado. Clique em “Autorizar” na tela do Mac.", autorizado ? "ok" : "warn");
+        break;
+      case "estado":
+        estadoMac.tela = !!d.tela; estadoMac.controle = !!d.controle; estadoMac.motivo = String(d.motivo || "").slice(0, 60);
+        if (!estadoMac.controle) { ditando = false; if (tecladoAberto) { tecladoAberto = false; atualizarUI(); } }
+        break;
+      case "ditado":
+        ditando = !!d.on; parcialDitado = ditando ? String(d.txt || "").slice(-48) : "";
+        if (d.erro) avisar("🎤 Ditado indisponível", String(d.erro).slice(0, 60), 6000);
+        break;
+    }
+  });
+  c.on("close", () => {
+    if (c !== conn) return;          // conexão antiga, ignorar
+    status("Conexão perdida, reconectando…", "warn");
+    clearInterval(timerPing);
+    estadoMac.controle = false; ditando = false;
+    agendarReconexao();
+  });
+}
+$("btnConectar").onclick = conectar;
+
+// código pela URL (?codigo=1234) ou o último usado
+{
+  const codigoURL = new URLSearchParams(location.search).get("codigo");
+  let salvo = null; try { salvo = localStorage.getItem("vryudi_codigo"); } catch {}
+  $("codigo").value = codigoURL || salvo || "";
+  if (codigoURL) conectar();
+}
+
+/* ================= Loop ================= */
+const relogio = new THREE.Clock();
+function quadro() {
+  const dt = Math.min(relogio.getDelta(), 0.1);
+  aplicarOrientacao();
+  atualizarAvatar();
+  atualizarOlhar(dt);
+  sincronizarBotoes();
+  atualizarPlaca();
+
+  // demonstração: a esfera segue a inclinação do seu corpo
+  const alvoX = gesto === "INCLINADO_DIREITA" ? 1.2 : gesto === "INCLINADO_ESQUERDA" ? -1.2 : 0;
+  esfera.position.x += (alvoX - esfera.position.x) * 0.08;
+  esfera.position.y = 0.25 + (gesto === "DOIS_BRACOS_CIMA" ? 0.8 : 0);
+  esfera.visible = !telaAtiva;            // no cinema a bolinha sai da frente
+  brilho *= 0.97;
+  estrelasMat.size = 0.12 + brilho * 0.25;
+  estrelasMat.color.setHSL(0.13, brilho, 0.75 + brilho * 0.25);
+
+  if (modoVR) estereo.render(cena, camera); else renderer.render(cena, camera);
+}
+renderer.setAnimationLoop(quadro);
+
+// usado só pelos testes automáticos
+window.__vr = { mostrarTela, esconderTela, estadoMac, quadro, camera, barra, teclado, botoesBarra, teclas,
+  get conn() { return conn; }, set conn(v) { conn = v; },
+  get estado() { return { mouseOn, tecladoAberto, naTela, px, py, telaAtiva, modoCinema, larguraTela, maiuscula, ditando }; } };
+</script>
+</body>
+</html>
