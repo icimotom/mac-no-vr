@@ -1,4 +1,4 @@
-# VR Yudi · Mac no VR (versão 3.3)
+# VR Yudi · Mac no VR (versão 3.4)
 
 **Celular:** https://icimotom.github.io/mac-no-vr/celular.html · **Pasta no Mac:** Documentos › VR-Yudi › conexao-mac-celular · **Repositório:** https://github.com/icimotom/mac-no-vr
 
@@ -44,7 +44,7 @@ O Mac cuida do corpo e da tela. O celular cuida da cabeça (giroscópio) e mostr
 1. Aponte a câmera para o **QR code** da página do Mac e toque no link. Ele já vem com o código e conecta sozinho. (Sem QR: abra https://icimotom.github.io/mac-no-vr/, toque em "Abrir no celular", digite o código de 4 números e toque em **Conectar**.)
 2. Toque em **Entrar no VR** e permita o movimento. Coloque no óculos.
 
-Os dois precisam estar na mesma Wi-Fi. No topo das duas páginas aparece a versão (v3.3). Se forem diferentes, o VR avisa: envie o `celular.html` novo para o GitHub e recarregue o Mac.
+Os dois precisam estar na mesma Wi-Fi. No topo das duas páginas aparece a versão (v3.4). Se forem diferentes, o VR avisa: envie o `celular.html` novo para o GitHub e recarregue o Mac.
 
 ## Dentro do VR
 
@@ -166,6 +166,15 @@ Comandos (`a`): `m` (mover: `x`, `y` de 0 a 1, `n` sequência) · `clique` (`x`,
 ### Reconexão automática
 Se o celular ficar 1 s sem receber nada do Mac, ele fecha a conexão e reconecta sozinho (primeira tentativa em 0,2 s, depois espaçando até 3 s). Se uma tentativa travar por 8 s, recomeça do zero. Os avisos aparecem dentro do VR.
 
+## Desempenho (vídeo fluido)
+
+A câmera, a análise do corpo e da mão e o envio da tela disputam o mesmo processador do Mac. Por isso:
+
+- Enquanto a tela está indo para o VR, o corpo é analisado ~11 vezes por segundo (em vez de 30). Com o mouse pela mão ligado, 5 vezes.
+- **🧍 Boneco desligado** no VR: o Mac para de analisar o corpo.
+- **🎬 Cinema ligado** no VR: o vídeo da tela prioriza fluidez (filmes). Desligado, prioriza nitidez (texto).
+- Para assistir, o melhor é: ✋ Mão desligada, 🧍 Boneco desligado, 🎬 Cinema ligado.
+
 ## Problemas comuns
 
 | Sintoma | O que fazer |
@@ -177,6 +186,7 @@ Se o celular ficar 1 s sem receber nada do Mac, ele fecha a conexão e reconecta
 | A página abriu na porta 8001 | Outra janela ainda ocupa a 8000. Funciona igual; feche a antiga quando puder |
 | "Código não encontrado" | O número do Mac mudou. Digite o novo |
 | O clique cai no lugar errado | Compartilhe a **Tela inteira** do monitor principal (não uma janela ou aba) |
+| O vídeo da tela ficou lento ou travando | Desligue ✋ Mão e 🧍 Boneco e ligue 🎬 Cinema. Veja "Desempenho" |
 | Sem som no iPhone | Com tela inteira, o som fica no Mac. Use fones ligados ao Mac |
 | A cabeça não mexe | Ajustes › Safari › Movimento e Orientação |
 | Não conecta na rede da universidade | Algumas redes bloqueiam WebRTC. Teste em casa ou no 4G |

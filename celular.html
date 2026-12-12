@@ -56,7 +56,7 @@
 import * as THREE from "three";
 import { StereoEffect } from "three/addons/effects/StereoEffect.js";
 
-const VERSAO = "3.3";
+const VERSAO = "3.4";
 const PREFIXO = "vryudi-";
 const SEM_NOTICIA_MS = 1000;     // 1 s sem nada do Mac → reconecta
 const FONTE = "-apple-system, 'Helvetica Neue', 'Apple Color Emoji', sans-serif";
@@ -312,8 +312,13 @@ function posicionarCena() {
   if (telaAtiva) { avatar.position.set(-2.4, 0, -2.0); avatar.rotation.y = Math.PI / 3.5; }
   else { avatar.position.set(0, 0, -2.5); avatar.rotation.y = 0; }
 }
+// conta ao Mac o que está em uso, para ele economizar processador (o vídeo fica mais fluido)
+function enviarPref() {
+  if (conn && conn.open) { try { conn.send({ t: "pref", corpo: mostrarCorpo, cinema: modoCinema }); } catch {} }
+}
 function alternarCinema() {
   modoCinema = !modoCinema;
+  enviarPref();
   cena.background.set(modoCinema ? 0x000000 : 0x050816);
   chao.visible = estrelas.visible = !modoCinema;
 }
@@ -397,7 +402,7 @@ botao(1, 1, { icone: "🔊", rotulo: "Vol +", repetir: true, acao: () => { if (p
 botao(2, 1, { icone: "➖", rotulo: "Tela menor", repetir: true, acao: () => { larguraTela = Math.max(1, larguraTela / 1.12); ajustarTela(); } });
 botao(3, 1, { icone: "➕", rotulo: "Tela maior", repetir: true, acao: () => { larguraTela = Math.min(14, larguraTela * 1.12); ajustarTela(); } });
 botao(4, 1, { icone: "🎬", rotulo: "Cinema", estado: () => modoCinema, acao: alternarCinema });
-botao(5, 1, { icone: "🧍", rotulo: "Boneco", estado: () => mostrarCorpo, acao: () => { mostrarCorpo = !mostrarCorpo; } });
+botao(5, 1, { icone: "🧍", rotulo: "Boneco", estado: () => mostrarCorpo, acao: () => { mostrarCorpo = !mostrarCorpo; enviarPref(); } });
 botao(6, 1, { icone: "🎯", rotulo: "Centralizar", acao: () => recentralizar() });
 
 /* ================= Teclado virtual ================= */
@@ -726,6 +731,7 @@ function abrir(codigo) {
         break;
       case "auth":
         autorizado = !!d.ok;
+        if (autorizado) enviarPref();
         status(autorizado ? "Conectado e autorizado ✔" : "Conectado. Clique em “Autorizar” na tela do Mac.", autorizado ? "ok" : "warn");
         break;
       case "estado":

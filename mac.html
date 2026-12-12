@@ -144,7 +144,7 @@
 import { PoseLandmarker, HandLandmarker, FilesetResolver, DrawingUtils }
   from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
-const VERSAO = "3.3";
+const VERSAO = "3.4";
 const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 const PREFIXO = "vryudi-";          // prefixo do ID no servidor de pareamento
@@ -231,6 +231,7 @@ function iniciarPeer(tentativa = 0) {
       if (d.t === "ping") conn.send({ t: "pong", ts: d.ts });
       else if (d.t === "oi") tratarOi(conn, d);
       else if (d.t === "c") tratarComando(conn, d);
+      else if (d.t === "pref") tratarPref(conn, d);
     });
     conn.on("close", () => {
       conns.delete(conn);
@@ -604,6 +605,26 @@ function desligarMao() {
 $("btnMao").onclick = () => { if (maoLigada) desligarMao(); else ligarMao(); };
 
 /* ================= Tela do Mac no VR (etapa 2) ================= */
+// O celular avisa o que está em uso, para o Mac não gastar processador à toa:
+//   corpo = false  → boneco escondido no VR, não precisa analisar o corpo
+//   cinema = true  → modo cinema: o vídeo da tela prioriza fluidez (filmes) em vez de nitidez (texto)
+function tratarPref(conn, d) {
+  if (!conn.autorizado) return;
+  conn.querCorpo = d.corpo !== false;
+  conn.cinema = !!d.cinema;
+  aplicarPrioridadeVideo();
+}
+let prioridadeAtual = "";
+function aplicarPrioridadeVideo() {
+  if (!telaStream) { prioridadeAtual = ""; return; }
+  const cinema = [...conns].some(c => c.autorizado && c.cinema);
+  const p = cinema ? "motion" : "detail";
+  if (p === prioridadeAtual) return;
+  prioridadeAtual = p;
+  try { telaStream.getVideoTracks()[0].contentHint = p; } catch {}
+  log(cinema ? "Vídeo da tela: prioridade para fluidez (cinema)" : "Vídeo da tela: prioridade para nitidez (texto)");
+}
+
 async function compartilharTela() {
   if (telaStream) { pararTela(); return; }
   try {
@@ -613,7 +634,7 @@ async function compartilharTela() {
     });
   } catch { log("Compartilhamento cancelado"); telaStream = null; return; }
   const v = telaStream.getVideoTracks()[0];
-  try { v.contentHint = "detail"; } catch {}      // prioriza nitidez (texto legível)
+  aplicarPrioridadeVideo();
   v.onended = pararTela;                          // botão "Parar de compartilhar" do Chrome
   const s = v.getSettings();
   telaMonitor = s.displaySurface === "monitor";
@@ -641,7 +662,7 @@ function ligarTelaPara(conn) {
 function pararTela() {
   if (!telaStream) return;
   telaStream.getTracks().forEach(t => t.stop());
-  telaStream = null; telaMonitor = false;
+  telaStream = null; telaMonitor = false; prioridadeAtual = "";
   for (const c of chamadas.values()) { try { c.close(); } catch {} }
   chamadas.clear();
   enviar({ t: "tela_parou" });
@@ -700,44 +721,73 @@ function loop() {
   if (!document.hidden) processarQuadro();
   requestAnimationFrame(loop);
 }
+// Economia: a câmera, a tela e o vídeo disputam o mesmo processador. Enquanto a tela do Mac
+// está indo para o VR, o corpo é analisado menos vezes por segundo, para o vídeo não engasgar.
+let ultPoseT = 0, ultMaoT = 0, ultPoseLm = null, ultMaoLm = null;
+function corpoQuerido() {
+  const aut = [...conns].filter(c => c.autorizado);
+  return !aut.length || aut.some(c => c.querCorpo !== false);
+}
+function intervaloPose() {
+  if (!corpoQuerido()) return Infinity;     // boneco escondido no VR: não analisa o corpo
+  if (maoLigada) return 200;                // modo mão: a mão tem prioridade (corpo 5x por segundo)
+  if (telaStream) return 90;                // mostrando a tela: corpo ~11x por segundo
+  return 0;                                 // só o corpo: todos os quadros
+}
 function processarQuadro() {
   if (!cameraPronta) return;
   const agora = performance.now();
   if (video.currentTime === ultimoTempoVideo) return;
+  const iPose = intervaloPose();
+  const fazerPose = agora - ultPoseT >= iPose;
+  const fazerMao = maoLigada && !!maoDetector && agora - ultMaoT >= 40;
+  if (!fazerPose && !fazerMao) {
+    if (iPose === Infinity && ultPoseLm) { ultPoseLm = null; ctx.clearRect(0, 0, canvas.width, canvas.height); }
+    return;
+  }
   ultimoTempoVideo = video.currentTime;
-  const res = landmarker.detectForVideo(video, agora);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  if (res.landmarks.length) {
-    const n = res.landmarks[0];         // coordenadas na imagem (0..1)
-    const w = res.worldLandmarks[0];    // coordenadas em metros, centro no quadril
-    desenho.drawConnectors(n, PoseLandmarker.POSE_CONNECTIONS, { color: "#6aa8ff", lineWidth: 4 });
-    desenho.drawLandmarks(n, { color: "#3ddc97", radius: 3 });
-    atualizarGesto(detectarGesto(n));
-
-    if (agora - ultimoEnvio > 1000 / ENVIOS_POR_SEG) {
-      ultimoEnvio = agora;
-      const p = new Array(33 * 4);
-      for (let i = 0; i < 33; i++) {
-        p[i * 4]     = r3(w[i].x);
-        p[i * 4 + 1] = r3(w[i].y);
-        p[i * 4 + 2] = r3(w[i].z);
-        p[i * 4 + 3] = r3(n[i].visibility ?? 1);
+  if (fazerPose) {
+    ultPoseT = agora;
+    const res = landmarker.detectForVideo(video, agora);
+    ultPoseLm = res.landmarks[0] || null;
+    if (ultPoseLm) {
+      const n = ultPoseLm;                // coordenadas na imagem (0..1)
+      const w = res.worldLandmarks[0];    // coordenadas em metros, centro no quadril
+      atualizarGesto(detectarGesto(n), iPose >= 90 ? 2 : 4);
+      if (agora - ultimoEnvio > 1000 / ENVIOS_POR_SEG) {
+        ultimoEnvio = agora;
+        const p = new Array(33 * 4);
+        for (let i = 0; i < 33; i++) {
+          p[i * 4]     = r3(w[i].x);
+          p[i * 4 + 1] = r3(w[i].y);
+          p[i * 4 + 2] = r3(w[i].z);
+          p[i * 4 + 3] = r3(n[i].visibility ?? 1);
+        }
+        enviar({ t: "pose", p, g: gestoAtual });
       }
-      enviar({ t: "pose", p, g: gestoAtual });
+    } else {
+      atualizarGesto("SEM_CORPO", iPose >= 90 ? 2 : 4);
+      if (agora - ultimoEnvio > 500) { ultimoEnvio = agora; enviar({ t: "sem_corpo" }); }
     }
-  } else {
-    atualizarGesto("SEM_CORPO");
-    if (agora - ultimoEnvio > 500) { ultimoEnvio = agora; enviar({ t: "sem_corpo" }); }
+  }
+  if (iPose === Infinity) ultPoseLm = null;
+
+  if (fazerMao) {
+    ultMaoT = agora;
+    ultMaoLm = maoDetector.detectForVideo(video, agora).landmarks[0] || null;
+    processarMao(ultMaoLm, agora);
   }
 
-  if (maoLigada && maoDetector) {
-    const lm = maoDetector.detectForVideo(video, agora).landmarks[0] || null;
-    if (lm) {
-      desenho.drawConnectors(lm, HandLandmarker.HAND_CONNECTIONS, { color: mao.pinca ? "#ffb547" : "#ffffff", lineWidth: 3 });
-      desenho.drawLandmarks(lm, { color: "#ffb547", radius: 2 });
-    }
-    processarMao(lm, agora);
+  // desenha por cima da imagem da câmera o último corpo e a última mão vistos
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (ultPoseLm) {
+    desenho.drawConnectors(ultPoseLm, PoseLandmarker.POSE_CONNECTIONS, { color: "#6aa8ff", lineWidth: 4 });
+    desenho.drawLandmarks(ultPoseLm, { color: "#3ddc97", radius: 3 });
+  }
+  if (maoLigada && ultMaoLm) {
+    desenho.drawConnectors(ultMaoLm, HandLandmarker.HAND_CONNECTIONS, { color: mao.pinca ? "#ffb547" : "#ffffff", lineWidth: 3 });
+    desenho.drawLandmarks(ultMaoLm, { color: "#ffb547", radius: 2 });
   }
 
   quadros++;
@@ -784,9 +834,9 @@ function detectarGesto(l) {
 }
 
 // Só troca o gesto depois de alguns quadros seguidos, para não piscar
-function atualizarGesto(g) {
+function atualizarGesto(g, minimo = 4) {
   if (g === candidato) contagem++; else { candidato = g; contagem = 1; }
-  if (contagem >= 4 && g !== gestoAtual) {
+  if (contagem >= minimo && g !== gestoAtual) {
     gestoAtual = g;
     $("gesto").textContent = NOMES[g] || g;
     enviar({ t: "gesto", g });
